@@ -12,6 +12,7 @@ import { EventLog } from './events'
 import { handleMediaRequest, prepareUpload } from './media'
 import { MessageSender } from './messages'
 import { EventPump } from './pump'
+import { listGroupMembers, listGroups } from './groups'
 import {
   GW_EVENTS,
   GW_METHODS,
@@ -193,6 +194,20 @@ export class GatewayServer {
       .protected()
     rpc
       .register(
+        GW_METHODS.groupsList,
+        wrap(() => listGroups(this.options.bridge)),
+        RPC_PATH
+      )
+      .protected()
+    rpc
+      .register(
+        GW_METHODS.groupsMembers,
+        wrap((params) => listGroupMembers(this.options.bridge, params)),
+        RPC_PATH
+      )
+      .protected()
+    rpc
+      .register(
         GW_METHODS.sendUser,
         wrap((params) => this.sender.sendUser(params)),
         RPC_PATH
@@ -202,6 +217,13 @@ export class GatewayServer {
       .register(
         GW_METHODS.sendGroup,
         wrap((params) => this.sender.sendGroup(params)),
+        RPC_PATH
+      )
+      .protected()
+    rpc
+      .register(
+        GW_METHODS.recall,
+        wrap((params) => this.sender.recall(params)),
         RPC_PATH
       )
       .protected()

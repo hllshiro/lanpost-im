@@ -9,6 +9,9 @@ export type GwErrorName =
   | 'INVALID_ARGUMENT'
   | 'USER_NOT_FOUND'
   | 'GROUP_NOT_FOUND'
+  | 'MESSAGE_NOT_FOUND'
+  | 'RECALL_NOT_ALLOWED'
+  | 'PEER_OFFLINE'
   | 'MESSAGE_TOO_LARGE'
   | 'UNSUPPORTED_CONTENT_TYPE'
   | 'RATE_LIMITED'
@@ -33,7 +36,10 @@ export const GW_ERRORS: Record<GwErrorName, { code: number; message: string }> =
   IMAGE_FORMAT_INVALID: { code: -32018, message: 'IMAGE_FORMAT_INVALID' },
   TRANSFER_TIMEOUT: { code: -32019, message: 'TRANSFER_TIMEOUT' },
   EVENT_CURSOR_EXPIRED: { code: -32020, message: 'EVENT_CURSOR_EXPIRED' },
-  DUPLICATE_REQUEST: { code: -32021, message: 'DUPLICATE_REQUEST' }
+  DUPLICATE_REQUEST: { code: -32021, message: 'DUPLICATE_REQUEST' },
+  MESSAGE_NOT_FOUND: { code: -32022, message: 'MESSAGE_NOT_FOUND' },
+  RECALL_NOT_ALLOWED: { code: -32023, message: 'RECALL_NOT_ALLOWED' },
+  PEER_OFFLINE: { code: -32024, message: 'PEER_OFFLINE' }
 }
 
 export interface RpcErrorObject {

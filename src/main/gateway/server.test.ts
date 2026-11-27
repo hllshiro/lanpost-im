@@ -52,6 +52,7 @@ function fakeBridge(): FakeBridge {
     sendGroupText: async () => ({ imMessageId: 8, nwtMsgId: 4, status: 'sent' }),
     sendPrivateImage: async () => ({ imMessageId: 9, nwtMsgId: 5, status: 'sent' }),
     sendGroupImage: async () => ({ imMessageId: 10, nwtMsgId: 6, status: 'sent' }),
+    recall: async () => {},
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {

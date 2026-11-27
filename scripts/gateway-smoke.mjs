@@ -6,6 +6,8 @@
 //   node scripts/gateway-smoke.mjs ... send <protocol_id> "hello"
 //   node scripts/gateway-smoke.mjs ... listen
 //   node scripts/gateway-smoke.mjs ... upload ./a.png [protocol_id]
+//   node scripts/gateway-smoke.mjs ... groups [group_id]
+//   node scripts/gateway-smoke.mjs ... recall im:42
 // 令牌也可以用环境变量 LANPOST_GATEWAY_TOKEN 提供；脚本不会打印令牌。
 
 import { createHash, randomUUID } from 'node:crypto'
@@ -33,7 +35,9 @@ function usage() {
       '  list                       列出联系人',
       '  send <protocol_id> <text>  给联系人发文字',
       '  listen                     订阅并打印事件（Ctrl+C 退出）',
-      '  upload <file> [protocol_id] 上传图片，可选地发给联系人'
+      '  upload <file> [protocol_id] 上传图片，可选地发给联系人',
+      '  groups [group_id]          列出群；给了群号则列出群成员',
+      '  recall <im:编号>           撤回网关自己发出的私聊消息'
     ].join('\n')
   )
   process.exit(1)
@@ -208,6 +212,41 @@ async function upload(client, options, file, protocolId) {
   }
 }
 
+async function groups(client, groupId) {
+  if (groupId === undefined) {
+    const result = await timeout(client.call('groups.list', {}), 'groups.list')
+    console.log(`共 ${result.total} 个群：`)
+    for (const group of result.groups) {
+      console.log(
+        `[${group.group_id}] ${group.name}（${group.member_count} 人，群主 ${
+          group.master_name || group.master_id
+        }）${group.topic ? `  ${group.topic}` : ''}`
+      )
+    }
+    return
+  }
+  const result = await timeout(
+    client.call('groups.members', { group_id: groupId, page: 1, page_size: 50 }),
+    'groups.members'
+  )
+  console.log(`${result.name}（${result.group_id}）共 ${result.total} 人：`)
+  for (const member of result.members) {
+    console.log(
+      `${member.online ? '●' : '○'} ${member.name}  ${member.protocol_id}${
+        member.is_master ? '  [群主]' : ''
+      }`
+    )
+  }
+}
+
+async function recall(client, messageId) {
+  const result = await timeout(
+    client.call('message.recall', { message_id: messageId }),
+    'message.recall'
+  )
+  console.log(JSON.stringify(result, null, 2))
+}
+
 async function main() {
   const { options, command, args } = parseArgs(process.argv.slice(2))
   if (command === undefined) usage()
@@ -227,6 +266,13 @@ async function main() {
       case 'upload':
         if (args.length < 1) usage()
         await upload(client, options, args[0], args[1])
+        break
+      case 'groups':
+        await groups(client, args[0])
+        break
+      case 'recall':
+        if (args.length < 1) usage()
+        await recall(client, args[0])
         break
       default:
         usage()

@@ -8,10 +8,14 @@ import type {
   GatewaySendResult
 } from './gateway/bridge'
 
-/** 群资料只用网关需要的两个字段，避免把仓储类型带进 gateway-bridge。 */
+/** 群资料只用网关需要的字段，避免把仓储类型带进 gateway-bridge。 */
 export interface GatewayGroupRecord {
   id: string
   name: string
+  master: string
+  topic: string
+  announcement: string
+  updatedAt: number
 }
 
 export interface GatewayMemberRecord {
@@ -39,6 +43,7 @@ export interface GatewayBridgeHost {
     reuseMessageId?: number
   ): GatewaySendResult
   sendGroupImage(groupId: string, path: string, name: string, mimeType: string): GatewaySendResult
+  recallMessage(conversationId: string, messageId: number): void
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void
 }
 
@@ -59,6 +64,11 @@ function toGatewayGroup(group: GatewayGroupRecord, members: GatewayMemberRecord[
   return {
     id: group.id,
     name: group.name,
+    masterId: group.master,
+    topic: group.topic,
+    announcement: group.announcement,
+    memberCount: members.length,
+    updatedAt: group.updatedAt,
     members: members.map((member) => ({ protocolId: member.userId, name: member.name }))
   }
 }
@@ -116,6 +126,10 @@ export class AppServiceBridge implements GatewayBridge {
     mimeType: string
   ): Promise<GatewaySendResult> {
     return this.host.sendGroupImage(groupId, path, name, mimeType)
+  }
+
+  async recall(conversationId: string, messageId: number): Promise<void> {
+    this.host.recallMessage(conversationId, messageId)
   }
 
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void {

@@ -11,6 +11,11 @@ export interface GatewayPeer {
 export interface GatewayGroup {
   id: string
   name: string
+  masterId: string
+  topic: string
+  announcement: string
+  memberCount: number
+  updatedAt: number
   members: Array<{ protocolId: string; name: string }>
 }
 
@@ -80,5 +85,10 @@ export interface GatewayBridge {
     name: string,
     mimeType: string
   ): Promise<GatewaySendResult>
+  /**
+   * 撤回一条私聊消息。网关发出的消息不受 2 分钟窗口限制，
+   * 由 AppService 侧以 skipWindow 方式调用。
+   */
+  recall(conversationId: string, messageId: number): Promise<void>
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void
 }

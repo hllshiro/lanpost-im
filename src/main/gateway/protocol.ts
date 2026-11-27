@@ -11,8 +11,11 @@ export const MAX_TEXT_BYTES = 16 * 1024
 
 export const GW_METHODS = {
   usersList: 'users.list',
+  groupsList: 'groups.list',
+  groupsMembers: 'groups.members',
   sendUser: 'message.sendUser',
   sendGroup: 'message.sendGroup',
+  recall: 'message.recall',
   prepareUpload: 'media.prepareUpload',
   eventsAck: 'events.ack',
   eventsResume: 'events.resume'

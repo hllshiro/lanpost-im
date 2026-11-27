@@ -31,7 +31,14 @@ function peer(overrides: Partial<PeerInfo> = {}): PeerInfo {
   }
 }
 
-const GROUP: GatewayGroupRecord = { id: 'g1', name: '测试群' }
+const GROUP: GatewayGroupRecord = {
+  id: 'g1',
+  name: '测试群',
+  master: PEER_ID,
+  topic: '群主题',
+  announcement: '群公告',
+  updatedAt: 1_700_000_000_000
+}
 const MEMBERS: GatewayMemberRecord[] = [
   { userId: PEER_ID, name: 'Alice' },
   { userId: OTHER_ID, name: 'Bob' }
@@ -77,6 +84,9 @@ function fakeHost(
       host.sent.push({ kind: 'group-image', target })
       return result
     },
+    recallMessage: (conversationId, messageId) => {
+      host.sent.push({ kind: 'recall', target: conversationId, reuse: messageId })
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {
@@ -114,11 +124,16 @@ describe('AppServiceBridge', () => {
     expect(bridge.listPeers()).toEqual([])
   })
 
-  it('群成员映射为 protocolId + name', () => {
+  it('群成员映射为 protocolId + name，并带群资料', () => {
     const bridge = new AppServiceBridge(fakeHost())
     expect(bridge.getGroup('g1')).toEqual({
       id: 'g1',
       name: '测试群',
+      masterId: PEER_ID,
+      topic: '群主题',
+      announcement: '群公告',
+      memberCount: 2,
+      updatedAt: 1_700_000_000_000,
       members: [
         { protocolId: PEER_ID, name: 'Alice' },
         { protocolId: OTHER_ID, name: 'Bob' }
@@ -135,10 +150,12 @@ describe('AppServiceBridge', () => {
     })
     await bridge.sendGroupText('g1', '大家好')
     await bridge.sendPrivateImage(PEER_ID, 'C:/tmp/a.png', 'a.png', 'image/png', 12)
+    await bridge.recall(`direct:${PEER_ID}`, 7)
     expect(host.sent).toEqual([
       { kind: 'private-text', target: PEER_ID, text: '你好' },
       { kind: 'group-text', target: 'g1', text: '大家好' },
-      { kind: 'private-image', target: PEER_ID, reuse: 12 }
+      { kind: 'private-image', target: PEER_ID, reuse: 12 },
+      { kind: 'recall', target: `direct:${PEER_ID}`, reuse: 7 }
     ])
   })
 

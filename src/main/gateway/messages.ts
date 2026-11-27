@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { MAX_IMAGE_BYTES, MAX_TEXT_BYTES } from './protocol'
-import { gwError } from './errors'
+import { GwError, gwError } from './errors'
 import { isAllowedImageMime } from './attachments'
 import type { AttachmentStore } from './attachments'
 import type { GatewayBridge, GatewayBridgeEvent, GatewaySendResult } from './bridge'
@@ -22,6 +22,11 @@ export interface SendResult {
   message_id: string
   accepted: true
   delivery_status: 'queued'
+}
+
+export interface RecallResult {
+  recalled: true
+  message_id: string
 }
 
 export interface MessageSenderOptions {
@@ -117,6 +122,19 @@ function toSendResult(messageId: string): SendResult {
   return { message_id: messageId, accepted: true, delivery_status: 'queued' }
 }
 
+/** 把 AppService 的中文业务错误映射成网关错误码。 */
+function recallError(error: unknown): GwError {
+  const text = error instanceof Error ? error.message : ''
+  if (text.includes('超过 2 分钟'))
+    return gwError('RECALL_NOT_ALLOWED', { reason: 'window_expired' })
+  if (text.includes('群消息')) return gwError('RECALL_NOT_ALLOWED', { reason: 'group_unsupported' })
+  if (text.includes('只能撤回')) return gwError('RECALL_NOT_ALLOWED', { reason: 'not_sender' })
+  if (text.includes('不支持撤回')) return gwError('RECALL_NOT_ALLOWED', { reason: 'unsupported' })
+  if (text.includes('不在线') || text.includes('未就绪')) return gwError('PEER_OFFLINE')
+  if (text.includes('会话不存在')) return gwError('MESSAGE_NOT_FOUND')
+  return gwError('INTERNAL_ERROR')
+}
+
 function normalizeStatus(status: GatewaySendResult['status']): GatewayMessageRow['status'] {
   return status === 'failed' ? 'failed' : 'queued'
 }
@@ -175,6 +193,36 @@ export class MessageSender {
     })
     this.inFlight.set(parsed.requestId, task)
     return task
+  }
+
+  /**
+   * 撤回：只允许撤回网关自己发出的私聊消息；重复撤回按幂等成功处理。
+   * 时间窗口由 AppService 的 skipWindow 跳过，网关不检查 2 分钟限制。
+   */
+  async recall(params: Record<string, unknown>): Promise<RecallResult> {
+    const messageId = params.message_id
+    if (typeof messageId !== 'string' || !/^im:\d+$/.test(messageId)) {
+      throw gwError('INVALID_ARGUMENT', 'message_id 必须是 im:<数字>')
+    }
+    const row = this.store.messageById(messageId)
+    if (!row || row.direction !== 'out') throw gwError('MESSAGE_NOT_FOUND')
+    if (row.status === 'recalled') {
+      return Promise.resolve({ recalled: true, message_id: messageId })
+    }
+    if (row.conversation_type !== 'private') {
+      throw gwError('RECALL_NOT_ALLOWED', { reason: 'group_unsupported' })
+    }
+    return this.doRecall(row)
+  }
+
+  private async doRecall(row: GatewayMessageRow): Promise<RecallResult> {
+    try {
+      await this.bridge.recall(row.conversation_id, row.im_message_id)
+    } catch (error) {
+      throw recallError(error)
+    }
+    this.store.setMessageStatus(row.id, 'recalled', this.now())
+    return { recalled: true, message_id: row.id }
   }
 
   private async doSendUser(parsed: ParsedSend, hash: string): Promise<SendResult> {

@@ -2136,6 +2136,10 @@ export class AppService {
           this.sendPrivateImageViaGateway(protocolId, path, name, mimeType, reuseMessageId),
         sendGroupImage: (groupId, path, name, mimeType) =>
           this.sendGroupImageViaGateway(groupId, path, name, mimeType),
+        recallMessage: (conversationId, messageId) => {
+          // 网关消息不受 2 分钟窗口限制：agent 常在任务结束后才撤回占位消息
+          this.recallMessage(conversationId, messageId, { skipWindow: true })
+        },
         subscribe: (listener) => {
           this.gatewayListeners.add(listener)
           return () => {
@@ -5100,8 +5104,13 @@ export class AppService {
     logStartup(`对端撤回消息 会话=${conversationId} 目标=${targetId}`)
   }
 
-  // 撤回自己的消息：两分钟内有效，删掉本地消息并通知对端
-  recallMessage(conversationId: string, messageId: number): void {
+  // 撤回自己的消息：两分钟内有效，删掉本地消息并通知对端；
+  // 网关调用时跳过时间窗口（agent 任务可能跑很久）
+  recallMessage(
+    conversationId: string,
+    messageId: number,
+    options: { skipWindow?: boolean } = {}
+  ): void {
     const conversation = this.repos.conversations.get(conversationId)
     if (conversation === null) {
       throw new Error('会话不存在')
@@ -5113,7 +5122,7 @@ export class AppService {
     if (message === null || message.direction !== 'out' || message.kind === 'system') {
       throw new Error('只能撤回自己发送的消息')
     }
-    if (Date.now() - message.createdAt > RECALL_WINDOW_MS) {
+    if (!options.skipWindow && Date.now() - message.createdAt > RECALL_WINDOW_MS) {
       throw new Error('超过 2 分钟不能撤回')
     }
     const payloadId = payloadIdOf(message.meta)

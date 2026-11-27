@@ -10,7 +10,7 @@ import { EventLog } from './events'
 import { AttachmentStore } from './attachments'
 import { MessageSender } from './messages'
 import type { MessageContent } from './messages'
-import type { GatewayBridge, GatewayBridgeEvent, GatewaySendResult } from './bridge'
+import type { GatewayBridge, GatewayBridgeEvent, GatewayGroup, GatewaySendResult } from './bridge'
 
 const PEER = 'aaaa1111aaaa1111aaaa1111aaaa1111'
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
@@ -74,6 +74,8 @@ function setup(
   calls: Array<{ protocolId: string; text: string }>
   groupCalls: Array<{ groupId: string; text: string }>
   imageCalls: Array<{ protocolId: string; path: string; name: string; mimeType: string }>
+  recalls: Array<{ conversationId: string; messageId: number }>
+  recallError: { message: string }
   emit: (event: GatewayBridgeEvent) => void
 } {
   const db = openDatabase(':memory:')
@@ -86,6 +88,8 @@ function setup(
   const calls: Array<{ protocolId: string; text: string }> = []
   const groupCalls: Array<{ groupId: string; text: string }> = []
   const imageCalls: Array<{ protocolId: string; path: string; name: string; mimeType: string }> = []
+  const recalls: Array<{ conversationId: string; messageId: number }> = []
+  const recallError = { message: '' }
   const listeners: Array<(event: GatewayBridgeEvent) => void> = []
   const nextImageStatus: GatewaySendResult['status'][] = Array.isArray(imageStatus)
     ? [...imageStatus]
@@ -103,9 +107,8 @@ function setup(
             lastSeenAt: 1
           }
         : null,
-    listGroups: () => (group ? [{ id: group.id, name: '测试群', members: [] }] : []),
-    getGroup: (groupId) =>
-      group && group.id === groupId ? { id: group.id, name: '测试群', members: [] } : null,
+    listGroups: () => (group ? [groupFixture(group.id)] : []),
+    getGroup: (groupId) => (group && group.id === groupId ? groupFixture(group.id) : null),
     sendPrivateText: async (protocolId, text) => {
       calls.push({ protocolId, text })
       return { imMessageId: 42, nwtMsgId: 7, status }
@@ -129,6 +132,10 @@ function setup(
       }
     },
     sendGroupImage: async () => ({ imMessageId: 0, nwtMsgId: 0, status: 'queued' }),
+    recall: async (conversationId, messageId) => {
+      if (recallError.message) throw new Error(recallError.message)
+      recalls.push({ conversationId, messageId })
+    },
     subscribe: (listener) => {
       listeners.push(listener)
       return () => {
@@ -146,6 +153,8 @@ function setup(
     calls,
     groupCalls,
     imageCalls,
+    recalls,
+    recallError,
     emit: (event) => {
       for (const listener of listeners) listener(event)
     }
@@ -154,6 +163,19 @@ function setup(
 
 function requestId(): string {
   return `req-${Math.random().toString(36).slice(2)}`
+}
+
+function groupFixture(id: string): GatewayGroup {
+  return {
+    id,
+    name: '测试群',
+    masterId: '',
+    topic: '',
+    announcement: '',
+    memberCount: 0,
+    updatedAt: 0,
+    members: []
+  }
 }
 
 describe('MessageSender.sendUser', () => {
@@ -573,5 +595,96 @@ describe('MessageSender 图片', () => {
     const attachmentId = (event?.data.content as { attachment_id: string }).attachment_id
     expect(attachmentId).toMatch(/^att_[0-9a-f]{16}$/)
     expect(attachments.openDownload(attachmentId)?.size).toBe(PNG.length)
+  })
+})
+
+describe('MessageSender.recall', () => {
+  it('撤回网关自己发出的私聊消息，并标记 recalled', async () => {
+    const { sender, store, recalls } = setup()
+    await sender.sendUser({
+      request_id: requestId(),
+      protocol_id: PEER,
+      content: { type: 'text', text: '收到请求' }
+    })
+    const result = await sender.recall({ message_id: 'im:42' })
+    expect(result).toEqual({ recalled: true, message_id: 'im:42' })
+    expect(recalls).toEqual([{ conversationId: `direct:${PEER}`, messageId: 42 }])
+    expect(store.messageById('im:42')?.status).toBe('recalled')
+  })
+
+  it('重复撤回按幂等成功，不再调用 bridge', async () => {
+    const { sender, recalls } = setup()
+    await sender.sendUser({
+      request_id: requestId(),
+      protocol_id: PEER,
+      content: { type: 'text', text: '占位' }
+    })
+    await sender.recall({ message_id: 'im:42' })
+    await sender.recall({ message_id: 'im:42' })
+    expect(recalls).toHaveLength(1)
+  })
+
+  it('不存在或不是网关发出的消息返回 -32022', async () => {
+    const { sender } = setup()
+    await expect(sender.recall({ message_id: 'im:999' })).rejects.toMatchObject({
+      rpcCode: -32022
+    })
+    await expect(sender.recall({ message_id: 'not-an-id' })).rejects.toMatchObject({
+      rpcCode: -32010
+    })
+  })
+
+  it('群消息不能撤回，返回 -32023', async () => {
+    const { sender, recalls } = setup()
+    await sender.sendGroup({
+      request_id: requestId(),
+      group_id: 'g-1',
+      content: { type: 'text', text: '群消息' }
+    })
+    await expect(sender.recall({ message_id: 'im:43' })).rejects.toMatchObject({
+      rpcCode: -32023,
+      rpcData: { reason: 'group_unsupported' }
+    })
+    expect(recalls).toHaveLength(0)
+  })
+
+  it('对端离线返回 -32024，业务拒绝返回 -32023', async () => {
+    const { sender, recallError } = setup()
+    await sender.sendUser({
+      request_id: requestId(),
+      protocol_id: PEER,
+      content: { type: 'text', text: 'hi' }
+    })
+    recallError.message = '联系人不在线'
+    await expect(sender.recall({ message_id: 'im:42' })).rejects.toMatchObject({
+      rpcCode: -32024
+    })
+    recallError.message = '超过 2 分钟不能撤回'
+    await expect(sender.recall({ message_id: 'im:42' })).rejects.toMatchObject({
+      rpcCode: -32023,
+      rpcData: { reason: 'window_expired' }
+    })
+  })
+
+  it('网关不检查时间窗口：一小时前的消息也能撤回', async () => {
+    const { sender, store, recalls } = setup()
+    const old = Date.now() - 60 * 60 * 1000
+    store.insertMessage({
+      id: 'im:77',
+      direction: 'out',
+      conversation_type: 'private',
+      conversation_id: `direct:${PEER}`,
+      protocol_id: PEER,
+      group_id: '',
+      im_message_id: 77,
+      nwt_msg_id: 11,
+      status: 'delivered',
+      content: JSON.stringify({ type: 'text', text: '旧消息' }),
+      created_at: old,
+      updated_at: old
+    })
+    await sender.recall({ message_id: 'im:77' })
+    expect(recalls[0]).toEqual({ conversationId: `direct:${PEER}`, messageId: 77 })
+    expect(store.messageById('im:77')?.status).toBe('recalled')
   })
 })

@@ -43,7 +43,7 @@ export interface GatewayMessageRow {
   group_id: string
   im_message_id: number
   nwt_msg_id: number
-  status: 'queued' | 'delivered' | 'failed'
+  status: 'queued' | 'delivered' | 'failed' | 'recalled'
   content: string
   created_at: number
   updated_at: number
