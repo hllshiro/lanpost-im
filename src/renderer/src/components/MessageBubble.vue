@@ -24,13 +24,21 @@ const props = defineProps<{
 
 const store = useAppStore()
 
-// 自己两分钟内发出的文字消息可以撤回，私聊和群一致；撤回入口在右键菜单里
+// 自己两分钟内发出的消息可以撤回，私聊和群一致；文件/文件夹要在对方开始接收前
 const recallable = computed(() => {
   if (!props.own || props.message.kind === 'system') return false
   if (Date.now() - props.message.createdAt > 2 * 60 * 1000) return false
   try {
     const meta = JSON.parse(props.message.meta) as Record<string, unknown>
-    return typeof meta.nwtPayloadId === 'string' && meta.nwtPayloadId !== ''
+    if (typeof meta.nwtPayloadId === 'string' && meta.nwtPayloadId !== '') return true
+    if (props.message.kind === 'file' && typeof meta.fileId === 'string') {
+      const task = props.files.find((file) => file.id === meta.fileId)
+      return task !== undefined && task.state === 'waiting'
+    }
+    if (props.message.kind === 'folder') {
+      return meta.source === 'private-folder' && meta.phase === 'waiting'
+    }
+    return false
   } catch {
     return false
   }

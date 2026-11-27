@@ -161,6 +161,27 @@ function handleRecall(messageId: number): void {
   void store.recallMessage(props.conversation.id, messageId)
 }
 
+async function handleDelete(messageId: number): Promise<void> {
+  if (!props.conversation) return
+  const ok = await store.confirmAction(
+    '删除消息',
+    '确定删除这条消息吗？只删除本机记录，不影响对方。'
+  )
+  if (!ok) return
+  await store.deleteMessage(props.conversation.id, messageId)
+}
+
+async function askClearHistory(): Promise<void> {
+  if (!props.conversation) return
+  const ok = await store.confirmAction(
+    '清空聊天记录',
+    `确定删除与「${props.conversation.title}」的全部本机聊天记录吗？此操作不可撤销，不影响对方。`
+  )
+  if (!ok) return
+  await store.clearConversation(props.conversation.id)
+  infoOpen.value = false
+}
+
 function handleDraft(value: string): void {
   emit('draft', value)
 }
@@ -335,6 +356,9 @@ onBeforeUnmount(() => {
                   <dd>{{ files.length }} 个</dd>
                 </div>
               </dl>
+              <button class="clear-history link danger" @click="askClearHistory">
+                清空聊天记录
+              </button>
               <template v-if="conversation.kind === 'group'">
                 <div v-if="pending === null" class="group-actions">
                   <button v-if="isMaster" class="danger" @click="pending = { kind: 'dismiss' }">
@@ -375,6 +399,7 @@ onBeforeUnmount(() => {
           :group="conversation.kind === 'group'"
           @read="emit('read')"
           @recall="handleRecall"
+          @delete="handleDelete"
           @load-older="store.loadOlderMessages(conversation.id)"
           @focused="store.clearFocusMessage()"
         />
@@ -767,6 +792,11 @@ h2 {
 
 .link.danger {
   color: var(--danger);
+}
+
+.clear-history {
+  align-self: flex-start;
+  margin: 8px 0 0 0;
 }
 
 .group-actions {

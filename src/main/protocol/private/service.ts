@@ -552,8 +552,15 @@ export class PrivateService {
     return this.sessions.get(ip)?.sendGroupPushInfo(info) ?? false
   }
 
-  sendGroupImage(ip: string, groupId: string, msgId: number, values: string[], text = ''): boolean {
-    return this.sessions.get(ip)?.sendGroupImage(groupId, msgId, values, text) ?? false
+  sendGroupImage(
+    ip: string,
+    groupId: string,
+    msgId: number,
+    values: string[],
+    text = '',
+    payloadId?: string
+  ): boolean {
+    return this.sessions.get(ip)?.sendGroupImage(groupId, msgId, values, text, payloadId) ?? false
   }
 
   sendGroupFile(
@@ -565,6 +572,7 @@ export class PrivateService {
       size: number
       path: string
       folder: boolean
+      payloadId?: string
     }
   ): boolean {
     return this.sessions.get(ip)?.sendGroupFile(input) ?? false
@@ -651,8 +659,14 @@ export class PrivateService {
     this.sessions.get(ip)?.sendRetrieveImages(msgId, refs)
   }
 
-  sendImageCard(ip: string, msgId: number, values: string[], text = ''): boolean {
-    return this.sessions.get(ip)?.sendImageCard(msgId, values, text) ?? false
+  sendImageCard(
+    ip: string,
+    msgId: number,
+    values: string[],
+    text = '',
+    payloadId?: string
+  ): boolean {
+    return this.sessions.get(ip)?.sendImageCard(msgId, values, text, payloadId) ?? false
   }
 
   sendRichCard(ip: string, msgId: number, nodes: PrivateCardNode[]): boolean {

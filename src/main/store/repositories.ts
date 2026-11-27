@@ -559,6 +559,21 @@ export class MessageRepository {
     this.db.prepare('DELETE FROM messages WHERE id = ?').run(id)
   }
 
+  // 清空某个会话的全部本地历史；文件任务一起删，会话本身保留
+  clear(conversationId: string): void {
+    this.db
+      .prepare(
+        'DELETE FROM file_tasks WHERE message_id IN (SELECT id FROM messages WHERE conversation_id = ?)'
+      )
+      .run(conversationId)
+    this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(conversationId)
+    this.db
+      .prepare(
+        'UPDATE conversations SET unread = 0, last_read_message_id = 0, last_message_at = created_at WHERE id = ?'
+      )
+      .run(conversationId)
+  }
+
   setStatus(id: number, status: string): void {
     this.db.prepare('UPDATE messages SET status = ? WHERE id = ?').run(status, id)
   }

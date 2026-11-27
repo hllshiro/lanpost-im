@@ -150,6 +150,7 @@ export type AppEvent =
   | { type: 'message'; message: MessageInfo }
   | { type: 'conversation-removed'; conversationId: string }
   | { type: 'message-removed'; conversationId: string; messageId: number }
+  | { type: 'messages-cleared'; conversationId: string }
   | { type: 'typing'; conversationId: string; typing: boolean }
   | { type: 'group'; group: GroupInfo }
   | { type: 'file'; file: FileTaskInfo }

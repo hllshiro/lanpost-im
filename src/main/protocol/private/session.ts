@@ -475,10 +475,16 @@ export class PrivateSession {
     return true
   }
 
-  sendGroupImage(groupId: string, msgId: number, values: string[], text = ''): boolean {
+  sendGroupImage(
+    groupId: string,
+    msgId: number,
+    values: string[],
+    text = '',
+    payloadId?: string
+  ): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
     this.reliable.send(
-      encodeFrame(CMD_QGROUP_SEND_MSG, groupImageXml(groupId, msgId, values, text))
+      encodeFrame(CMD_QGROUP_SEND_MSG, groupImageXml(groupId, msgId, values, text, payloadId))
     )
     return true
   }
@@ -490,6 +496,7 @@ export class PrivateSession {
     size: number
     path: string
     folder: boolean
+    payloadId?: string
   }): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
     this.reliable.send(encodeFrame(CMD_QGROUP_SEND_MSG, groupFileXml(input)))
@@ -588,9 +595,9 @@ export class PrivateSession {
     this.sendFrame(CMD_REVERSE_FILE_REQ, reverseFileReqXml(taskId))
   }
 
-  sendImageCard(msgId: number, values: string[], text = ''): boolean {
+  sendImageCard(msgId: number, values: string[], text = '', payloadId?: string): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
-    this.reliable.send(encodeFrame(CMD_SEND_MSG, imageCardXml(msgId, values, text)))
+    this.reliable.send(encodeFrame(CMD_SEND_MSG, imageCardXml(msgId, values, text, payloadId)))
     return true
   }
 

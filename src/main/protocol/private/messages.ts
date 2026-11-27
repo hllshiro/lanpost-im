@@ -338,6 +338,11 @@ export function messagePayloadJson(text: string, payloadId: string): string {
   return textJsonBody(text, payloadId)
 }
 
+// 图片/图文消息撤回时按原 dt 节点重建整段 JSON
+export function cardPayloadJson(nodes: PrivateCardNode[], payloadId: string): string {
+  return cardBodyFromNodes(nodes, payloadId)
+}
+
 function escapeMsgBody(xml: string): string {
   const open = '<MSG>'
   const close = '</MSG>'
@@ -488,7 +493,7 @@ function cardNodeJson(node: PrivateCardNode): string {
   ].join('\n')
 }
 
-function cardBodyFromNodes(nodes: PrivateCardNode[]): string {
+function cardBodyFromNodes(nodes: PrivateCardNode[], payloadId = createPayloadId()): string {
   return [
     '{',
     '   "app" : "shiyeline",',
@@ -503,29 +508,40 @@ function cardBodyFromNodes(nodes: PrivateCardNode[]): string {
     '      "s" : "9",',
     '      "u" : "0"',
     '   },',
-    `   "id" : "${randomBytes(16).toString('hex')}",`,
+    `   "id" : "${payloadId}",`,
     '   "type" : "0",',
     '   "ver" : "6.0"',
     '}'
   ].join('\n')
 }
 
-export function imageCardXml(msgId: number, values: string[], text = ''): string {
+export function imageCardXml(
+  msgId: number,
+  values: string[],
+  text = '',
+  payloadId?: string
+): string {
   return richCardXml(
     msgId,
     values.map((value) => ({ kind: 'image', value })),
-    text
+    text,
+    payloadId
   )
 }
 
 // 图文混排的消息：dt 里按传入顺序排列文字与图片
-export function richCardXml(msgId: number, nodes: PrivateCardNode[], text = ''): string {
+export function richCardXml(
+  msgId: number,
+  nodes: PrivateCardNode[],
+  text = '',
+  payloadId?: string
+): string {
   const ordered: PrivateCardNode[] = text === '' ? nodes : [{ kind: 'text', text }, ...nodes]
   const xml = encodeChatMsg({
     Docver: DOCVER,
     MsgID: msgId,
     Receipt: 0,
-    Msg: cardBodyFromNodes(ordered),
+    Msg: cardBodyFromNodes(ordered, payloadId),
     MsgTime: 0,
     Offline: 0,
     HideRecord: 0
@@ -534,12 +550,19 @@ export function richCardXml(msgId: number, nodes: PrivateCardNode[], text = ''):
 }
 
 // 群图片：dt 里只放 img 卡片，纯图片的群消息不需要额外的文本占位
-export function groupImageXml(groupId: string, msgId: number, values: string[], text = ''): string {
+export function groupImageXml(
+  groupId: string,
+  msgId: number,
+  values: string[],
+  text = '',
+  payloadId?: string
+): string {
   return groupRichCardXml(
     groupId,
     msgId,
     values.map((value) => ({ kind: 'image', value })),
-    text
+    text,
+    payloadId
   )
 }
 
@@ -547,10 +570,11 @@ export function groupRichCardXml(
   groupId: string,
   msgId: number,
   nodes: PrivateCardNode[],
-  text = ''
+  text = '',
+  payloadId?: string
 ): string {
   const ordered: PrivateCardNode[] = text === '' ? nodes : [{ kind: 'text', text }, ...nodes]
-  const escaped = cardBodyFromNodes(ordered)
+  const escaped = cardBodyFromNodes(ordered, payloadId)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -753,6 +777,7 @@ export function groupFileXml(input: {
   size: number
   path: string
   folder: boolean
+  payloadId?: string
 }): string {
   const body = [
     '{',
@@ -777,7 +802,7 @@ export function groupFileXml(input: {
     '   "ft" : {',
     '      "s" : "10"',
     '   },',
-    `   "id" : "${randomBytes(16).toString('hex')}",`,
+    `   "id" : "${input.payloadId ?? createPayloadId()}",`,
     '   "type" : "0",',
     '   "ver" : "6.0"',
     '}'

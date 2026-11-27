@@ -1,4 +1,4 @@
-import { app, ipcMain } from 'electron'
+import { app, dialog, ipcMain } from 'electron'
 import { getMainWindow, showMainWindow } from '../window'
 import { hideTrayPopup, onPopupLeave, resizeTrayPopup } from '../notify/tray-popup'
 import { IPC } from '../../shared/ipc'
@@ -29,9 +29,26 @@ export function registerAppIpc(service: AppService): void {
   ipcMain.handle(IPC.messageRecall, (_event, conversationId: string, messageId: number) =>
     service.recallMessage(conversationId, messageId)
   )
+  ipcMain.handle(IPC.messageDelete, (_event, conversationId: string, messageId: number) =>
+    service.deleteMessage(conversationId, messageId)
+  )
   ipcMain.handle(IPC.messageTyping, (_event, conversationId: string) =>
     service.notifyTyping(conversationId)
   )
+  ipcMain.handle(IPC.conversationClear, (_event, conversationId: string) =>
+    service.clearConversation(conversationId)
+  )
+  ipcMain.handle(IPC.uiConfirm, async (_event, title: string, message: string) => {
+    const result = await dialog.showMessageBox({
+      type: 'warning',
+      buttons: ['取消', '确定'],
+      defaultId: 0,
+      cancelId: 0,
+      title,
+      message
+    })
+    return result.response === 1
+  })
   ipcMain.handle(IPC.conversationRead, (_event, conversationId: string, messageId: number) =>
     service.markRead(conversationId, messageId)
   )

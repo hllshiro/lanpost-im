@@ -21,9 +21,11 @@ const api: Api = {
   conversations: {
     pin: (conversationId, pinned) =>
       ipcRenderer.invoke(IPC.conversationPin, conversationId, pinned),
+    clear: (conversationId) => ipcRenderer.invoke(IPC.conversationClear, conversationId),
     markAllRead: () => ipcRenderer.invoke(IPC.conversationReadAll)
   },
   ui: {
+    confirm: (title, message) => ipcRenderer.invoke(IPC.uiConfirm, title, message),
     onOpenSettings: (listener: () => void) => {
       const handler = (): void => listener()
       ipcRenderer.on(IPC.uiOpenSettings, handler)
@@ -61,6 +63,8 @@ const api: Api = {
     send: (request) => ipcRenderer.invoke(IPC.messageSend, request),
     recall: (conversationId, messageId) =>
       ipcRenderer.invoke(IPC.messageRecall, conversationId, messageId),
+    delete: (conversationId, messageId) =>
+      ipcRenderer.invoke(IPC.messageDelete, conversationId, messageId),
     typing: (conversationId) => ipcRenderer.invoke(IPC.messageTyping, conversationId),
     markRead: (conversationId, messageId) =>
       ipcRenderer.invoke(IPC.conversationRead, conversationId, messageId),

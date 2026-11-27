@@ -32,6 +32,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   read: []
   recall: [messageId: number]
+  delete: [messageId: number]
   'load-older': []
   focused: []
 }>()
@@ -79,6 +80,11 @@ function openMessageMenu(message: MessageInfo, event: MouseEvent, canRecall: boo
 function recallFromMenu(message: MessageInfo): void {
   messageMenu.value = null
   emit('recall', message.id)
+}
+
+function deleteFromMenu(message: MessageInfo): void {
+  messageMenu.value = null
+  emit('delete', message.id)
 }
 
 // 群消息按 meta.senderId 找发送者头像；私聊统一用对端头像
@@ -385,6 +391,7 @@ function onCopy(event: ClipboardEvent): void {
       :can-recall="messageMenu.canRecall"
       @close="messageMenu = null"
       @recall="recallFromMenu"
+      @remove="deleteFromMenu"
     />
   </div>
 </template>

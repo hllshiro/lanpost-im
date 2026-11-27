@@ -196,6 +196,31 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  async function deleteMessage(conversationId: string, messageId: number): Promise<void> {
+    try {
+      await window.api.messages.delete(conversationId, messageId)
+    } catch (reason) {
+      reportError(reason)
+    }
+  }
+
+  async function clearConversation(conversationId: string): Promise<void> {
+    try {
+      await window.api.conversations.clear(conversationId)
+    } catch (reason) {
+      reportError(reason)
+    }
+  }
+
+  async function confirmAction(title: string, message: string): Promise<boolean> {
+    try {
+      return await window.api.ui.confirm(title, message)
+    } catch (reason) {
+      reportError(reason)
+      return false
+    }
+  }
+
   function upsertFile(file: FileTaskInfo): void {
     const index = files.value.findIndex((item) => item.id === file.id)
     if (index >= 0) files.value[index] = file
@@ -260,6 +285,16 @@ export const useAppStore = defineStore('app', () => {
         }
         const preview = previews.value[event.conversationId]
         if (preview !== undefined && preview.id === event.messageId) {
+          const next = { ...previews.value }
+          delete next[event.conversationId]
+          previews.value = next
+        }
+        break
+      }
+      case 'messages-cleared': {
+        messages.value = { ...messages.value, [event.conversationId]: [] }
+        const preview = previews.value[event.conversationId]
+        if (preview !== undefined) {
           const next = { ...previews.value }
           delete next[event.conversationId]
           previews.value = next
@@ -758,6 +793,9 @@ export const useAppStore = defineStore('app', () => {
     isTyping,
     notifyTyping,
     recallMessage,
+    deleteMessage,
+    clearConversation,
+    confirmAction,
     setPinned,
     setAlias,
     loadFavorites,

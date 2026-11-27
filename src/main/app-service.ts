@@ -61,7 +61,7 @@ import type {
 import { IPC } from '../shared/ipc'
 import type { RpcSettings, Settings } from '../shared/settings'
 import type { GatewayStatus } from '../shared/ipc'
-import { createPayloadId, messagePayloadJson } from './protocol/private/messages'
+import { cardPayloadJson, createPayloadId, messagePayloadJson } from './protocol/private/messages'
 import type { PrivateFileOffer, PrivateImageRef } from './protocol/private/messages'
 import type {
   PrivateCardNode,
@@ -576,8 +576,23 @@ export class AppService {
               return
             }
             if (cmd === 1014 && op !== 2) {
-              // 对端发送方取消了这次文件夹任务
-              this.cancelFolder(taskId, { notifyPeer: false, peerStopped: true })
+              // 对端发送方取消了这次文件夹任务；还没接受就视为撤回，去掉气泡
+              const link = this.folderLinks.get(taskId)
+              const message =
+                link === undefined ? null : this.repos.messages.getMessage(link.messageId)
+              let pending = false
+              if (message !== null) {
+                try {
+                  pending = (JSON.parse(message.meta) as { pending?: unknown }).pending === true
+                } catch {
+                  pending = false
+                }
+              }
+              this.cancelFolder(taskId, {
+                notifyPeer: false,
+                peerStopped: !pending,
+                remove: pending
+              })
             }
           },
           onFolderReverse: (ip, taskId) => this.handlePrivateFolderReverse(ip, taskId),
@@ -824,7 +839,7 @@ export class AppService {
   // 停止文件夹发送或接收；对端是真实客户端时也发取消操作，避免它一直等待
   cancelFolder(
     taskId: string,
-    options: { notifyPeer?: boolean; peerStopped?: boolean } = {}
+    options: { notifyPeer?: boolean; peerStopped?: boolean; remove?: boolean } = {}
   ): void {
     const offer = this.privateFolderOffers.get(taskId)
     const link = this.folderLinks.get(taskId)
@@ -845,6 +860,12 @@ export class AppService {
     this.privateFolders?.cancel(taskId)
     this.folderLinks.delete(taskId)
     if (link === undefined || message === null) return
+    if (options.remove === true) {
+      // 对方还没接收就撤回：气泡直接消失，不留“已停止”记录
+      this.dropMessage(link.conversationId, message.id)
+      logStartup(`文件夹任务 ${taskId} 已撤回`)
+      return
+    }
     let meta: Record<string, unknown>
     try {
       meta = JSON.parse(message.meta) as Record<string, unknown>
@@ -1285,9 +1306,15 @@ export class AppService {
     const saveDir = join(this.receiveDirFor(peer.key, peer.name), name)
     mkdirSync(saveDir, { recursive: true })
     const channelId = randomBytes(16).toString('hex')
+    const senderId = service.peerUserId(ip) ?? ''
+    const senderName = this.repos.groups
+      .members(groupId)
+      .find((member) => member.userId === senderId)?.name
     const meta = JSON.stringify({
       source: 'private-group-folder',
       groupId,
+      senderId,
+      senderName: senderName ?? ip,
       shareId: file.shareId,
       dir: saveDir,
       incoming: true,
@@ -1352,9 +1379,15 @@ export class AppService {
     const savePath = join(saveDir, sanitizeFileName(file.name) || '收到的文件')
     const fileTaskId = `gf${file.shareId.slice(0, 12)}`
     const now = Date.now()
+    const senderId = service.peerUserId(ip) ?? ''
+    const senderName = this.repos.groups
+      .members(groupId)
+      .find((member) => member.userId === senderId)?.name
     const meta = JSON.stringify({
       source: 'private-group-file',
       groupId,
+      senderId,
+      senderName: senderName ?? ip,
       shareId: file.shareId,
       fileTaskId
     })
@@ -3602,12 +3635,19 @@ export class AppService {
         size: stats.size,
         modified: Math.floor(stats.mtimeMs / 1000)
       })
+      const payloadId = createPayloadId()
       const message = this.repos.messages.insertOutgoing(
         conversation.id,
         name,
         this.nextPrivateMessageId(),
         'file',
-        JSON.stringify({ source: 'private-group-file', groupId, shareId, fileTaskId })
+        JSON.stringify({
+          source: 'private-group-file',
+          groupId,
+          shareId,
+          fileTaskId,
+          nwtPayloadId: payloadId
+        })
       )
       this.fileLinks.set(fileTaskId, { conversationId: conversation.id, messageId: message.id })
       this.repos.messages.setStatus(message.id, 'sent')
@@ -3641,7 +3681,8 @@ export class AppService {
           shareId,
           size: stats.size,
           path,
-          folder: false
+          folder: false,
+          payloadId
         })
       }
       logStartup(`群文件已发 ${name} 文件号=${fileId} 成员=${targets.length}`)
@@ -3685,6 +3726,7 @@ export class AppService {
         }))
       }
     })
+    const payloadId = createPayloadId()
     const message = this.repos.messages.insertOutgoing(
       conversation.id,
       name,
@@ -3696,7 +3738,8 @@ export class AppService {
         shareId,
         size: info.totalSize,
         count: info.items.length,
-        dir: path
+        dir: path,
+        nwtPayloadId: payloadId
       })
     )
     this.repos.messages.setStatus(message.id, 'sent')
@@ -3717,7 +3760,8 @@ export class AppService {
         // 真实客户端的文件夹消息里大小固定写 0，总大小以文件夹通道的开场帧为准
         size: 0,
         path,
-        folder: true
+        folder: true,
+        payloadId
       })
     }
     logStartup(`群文件夹已发 ${name} share=${shareId} 成员=${targets.length}`)
@@ -3789,6 +3833,7 @@ export class AppService {
       })
     }
     if (values.length === 0) throw new Error('没有可发送的图片')
+    const payloadId = createPayloadId()
     const message = this.repos.messages.insertOutgoing(
       conversation.id,
       text === '' ? '[图片]' : text,
@@ -3802,6 +3847,7 @@ export class AppService {
           ...values.map((value) => ({ kind: 'image', value }))
         ],
         groupId,
+        nwtPayloadId: payloadId,
         ...(sticker ? { sticker: true } : {})
       })
     )
@@ -3817,7 +3863,7 @@ export class AppService {
     this.emit({ type: 'message', message: { ...message, status } })
     this.emitConversation(conversation.id)
     for (const target of targets) {
-      service.sendGroupImage(target.ip, groupId, message.id, values, text)
+      service.sendGroupImage(target.ip, groupId, message.id, values, text, payloadId)
     }
     logStartup(`群图片已发卡片 ${values.length} 张 成员=${targets.length}`)
     return { message: this.repos.messages.getMessage(message.id) ?? message, status }
@@ -3882,17 +3928,16 @@ export class AppService {
     if (peer === null) {
       throw new Error('联系人不在线')
     }
-    if (!service.isReady(peer.ip)) {
-      throw new Error('内网通私有会话未就绪')
-    }
+    const ready = service.isReady(peer.ip)
     const images = paths.filter((path) => isImagePath(basename(path)))
     if (images.length > 0) {
-      this.sendPrivateImages(conversation, peer.ip, peer.key, images, sticker, text)
+      this.sendPrivateImages(conversation, peer.ip, peer.key, images, sticker, text, {
+        allowOffline: true
+      })
     }
     const files = paths.filter((path) => !isImagePath(basename(path)))
     if (files.length === 0) return
-    const peerPort = service.peerFilePort(peer.ip)
-    if (peerPort <= 0) {
+    if (ready && service.peerFilePort(peer.ip) <= 0) {
       throw new Error('对端没有公布文件通道端口')
     }
     for (const path of files) {
@@ -3932,12 +3977,22 @@ export class AppService {
         createdAt: now,
         updatedAt: now
       }
-      if (!service.sendFileOffer(peer.ip, offer)) {
-        throw new Error('内网通私有会话未就绪')
-      }
-      service.sendOperateSendFile(peer.ip, taskId, 2)
       this.repos.files.upsert(task)
       this.handleFileUpdate(task)
+      if (ready) {
+        if (!service.sendFileOffer(peer.ip, offer)) {
+          throw new Error('内网通私有会话未就绪')
+        }
+        service.sendOperateSendFile(peer.ip, taskId, 2)
+      } else {
+        const link = this.fileLinks.get(fileTaskId)
+        const message = link === undefined ? null : this.repos.messages.getMessage(link.messageId)
+        if (message !== null) {
+          this.repos.messages.setStatus(message.id, 'queued')
+          this.emit({ type: 'message', message: { ...message, status: 'queued' } })
+        }
+        logStartup(`文件已排队，等待对方上线 ${name}`)
+      }
     }
   }
 
@@ -4002,6 +4057,7 @@ export class AppService {
     if (values.length === 0) {
       throw new Error('没有可发送的图片')
     }
+    const payloadId = createPayloadId()
     const meta = JSON.stringify({
       source: 'private-image',
       files: tasks.map((task) => task.id),
@@ -4009,6 +4065,7 @@ export class AppService {
         ...(text === '' ? [] : [{ kind: 'text', text }]),
         ...values.map((value) => ({ kind: 'image', value }))
       ],
+      nwtPayloadId: payloadId,
       ...(sticker ? { sticker: true } : {})
     })
     const status: 'sent' | 'queued' = ready ? 'sent' : 'queued'
@@ -4036,7 +4093,7 @@ export class AppService {
     }
     this.repos.conversations.touch(conversation.id, message.createdAt, 0)
     if (ready) {
-      service.sendImageCard(ip, message.id, values, text)
+      service.sendImageCard(ip, message.id, values, text, payloadId)
     }
     const updated = this.repos.messages.getMessage(message.id) ?? message
     this.emit({ type: 'message', message: updated })
@@ -5157,12 +5214,23 @@ export class AppService {
     if (!options.skipWindow && Date.now() - message.createdAt > RECALL_WINDOW_MS) {
       throw new Error('超过 2 分钟不能撤回')
     }
+    if (conversation.kind === 'direct') {
+      // 文件/文件夹没有聊天撤回帧，只能在对端开始接收前取消发送
+      if (message.kind === 'file') {
+        this.recallFileMessage(conversation, message)
+        return
+      }
+      if (message.kind === 'folder') {
+        this.recallFolderMessage(conversation, message)
+        return
+      }
+    }
     const payloadId = payloadIdOf(message.meta)
     if (payloadId === '') {
       throw new Error('这条消息不支持撤回')
     }
-    // 撤回帧里的 m 要放原消息整段 JSON；文字消息可以按原消息号重建
-    const originalJson = message.kind === 'text' ? messagePayloadJson(message.text, payloadId) : ''
+    // 撤回帧里的 m 要放原消息整段 JSON；图片按原 dt 重建，文字按原消息号重建
+    const originalJson = this.originalPayloadJson(message, payloadId)
     const service = this.privateService
     if (service === null) {
       throw new Error('内网通私有会话未就绪，请稍后重试')
@@ -5227,6 +5295,116 @@ export class AppService {
     logStartup(`撤回消息 会话=${conversationId} 消息=${messageId}`)
   }
 
+  // 只删本机的一条历史：不通知对端，也不影响正在传输的任务
+  deleteMessage(conversationId: string, messageId: number): void {
+    const message = this.repos.messages.getMessage(messageId)
+    if (message === null || message.conversationId !== conversationId) {
+      throw new Error('消息不存在')
+    }
+    this.dropMessage(conversationId, messageId)
+    this.repos.conversations.touch(conversationId, Date.now(), 0)
+    this.emit({ type: 'message-removed', conversationId, messageId })
+    this.emitConversation(conversationId)
+  }
+
+  // 清空本机某个会话的全部历史；对端与磁盘上的文件都不动
+  clearConversation(conversationId: string): void {
+    const conversation = this.repos.conversations.get(conversationId)
+    if (conversation === null) {
+      throw new Error('会话不存在')
+    }
+    this.repos.messages.clear(conversationId)
+    this.emit({ type: 'messages-cleared', conversationId })
+    this.emitConversation(conversationId)
+  }
+
+  // 撤回图片/图文消息时，retrieve.m 需要原消息整段 JSON
+  private originalPayloadJson(message: MessageInfo, payloadId: string): string {
+    if (message.kind !== 'text') return ''
+    try {
+      const meta = JSON.parse(message.meta) as { segments?: Array<Record<string, unknown>> }
+      const segments = Array.isArray(meta.segments) ? meta.segments : []
+      const nodes: PrivateCardNode[] = []
+      for (const segment of segments) {
+        if (segment.kind === 'text' && typeof segment.text === 'string') {
+          nodes.push({ kind: 'text', text: segment.text })
+        } else if (segment.kind === 'image' && typeof segment.value === 'string') {
+          nodes.push({ kind: 'image', value: segment.value })
+        }
+      }
+      if (nodes.some((node) => node.kind === 'image')) {
+        return cardPayloadJson(nodes, payloadId)
+      }
+    } catch {
+      // 旧消息没有 segments，按纯文字重建
+    }
+    return messagePayloadJson(message.text, payloadId)
+  }
+
+  // 私聊文件没有消息号，撤回=在对方接收前取消发送（1010 OP=1）
+  private recallFileMessage(conversation: ConversationInfo, message: MessageInfo): void {
+    let fileTaskId = ''
+    try {
+      const meta = JSON.parse(message.meta) as { fileId?: unknown }
+      if (typeof meta.fileId === 'string') fileTaskId = meta.fileId
+    } catch {
+      fileTaskId = ''
+    }
+    const task = fileTaskId === '' ? null : this.repos.files.get(fileTaskId)
+    if (task === null || task.direction !== 'out') {
+      throw new Error('这条消息不支持撤回')
+    }
+    if (task.state !== 'waiting') {
+      throw new Error('文件已开始传输，无法撤回')
+    }
+    if (conversation.kind !== 'direct' || conversation.peerKey === null) {
+      throw new Error('会话不存在')
+    }
+    const peer = this.repos.peers.get(conversation.peerKey)
+    if (peer === null || this.privateService === null || !this.privateService.isReady(peer.ip)) {
+      throw new Error('联系人不在线')
+    }
+    this.cancelFile(task.id, { notifyPeer: true })
+    this.dropMessage(conversation.id, message.id)
+    this.insertRecallNotice(conversation.id)
+    logStartup(`撤回文件 会话=${conversation.id} 消息=${message.id}`)
+  }
+
+  // 私聊文件夹同样没有消息号：未开始时取消邀请（1014 OP=1），已开始只能停止
+  private recallFolderMessage(conversation: ConversationInfo, message: MessageInfo): void {
+    let taskId = ''
+    let phase = ''
+    try {
+      const meta = JSON.parse(message.meta) as { taskId?: unknown; phase?: unknown }
+      if (typeof meta.taskId === 'string') taskId = meta.taskId
+      if (typeof meta.phase === 'string') phase = meta.phase
+    } catch {
+      taskId = ''
+    }
+    if (taskId === '' || phase !== 'waiting') {
+      throw new Error('文件夹已开始传输，无法撤回')
+    }
+    if (this.folderOutgoing.get(taskId) === undefined) {
+      throw new Error('文件夹已开始传输，无法撤回')
+    }
+    this.cancelFolder(taskId, { notifyPeer: true, remove: true })
+    this.insertRecallNotice(conversation.id)
+    logStartup(`撤回文件夹 会话=${conversation.id} 消息=${message.id}`)
+  }
+
+  private insertRecallNotice(conversationId: string): void {
+    const notice = this.repos.messages.insertOutgoing(
+      conversationId,
+      '你撤回了一条消息',
+      0,
+      'system'
+    )
+    this.repos.messages.setStatus(notice.id, 'sent')
+    this.repos.conversations.touch(conversationId, Date.now(), 0)
+    this.emit({ type: 'message', message: notice })
+    this.emitConversation(conversationId)
+  }
+
   private dropMessage(conversationId: string, messageId: number): void {
     const links = this.fileLinks.get(String(messageId))
     void links
@@ -5262,6 +5440,23 @@ export class AppService {
     const conversationId = directConversationId(peerKey)
     const queued = this.repos.messages.queued(conversationId)
     for (const message of queued) {
+      let meta: Record<string, unknown>
+      try {
+        meta = JSON.parse(message.meta) as Record<string, unknown>
+      } catch {
+        meta = {}
+      }
+      const segments = Array.isArray(meta.segments)
+        ? (meta.segments as Array<{ kind?: string; value?: string; text?: string }>)
+        : []
+      if (segments.some((part) => part.kind === 'image')) {
+        if (!this.flushQueuedImage(message, ip, meta, segments)) break
+        continue
+      }
+      if (message.kind === 'file') {
+        if (!this.flushQueuedFile(message, ip)) break
+        continue
+      }
       const msgId = this.allocatePrivateSeq()
       const payloadId = payloadIdOf(message.meta)
       if (!service.sendText(ip, msgId, message.text, payloadId === '' ? undefined : payloadId)) {
@@ -5278,6 +5473,90 @@ export class AppService {
     if (queued.length > 0) {
       logStartup(`补发离线消息 ${queued.length} 条 → ${ip}`)
     }
+  }
+
+  // 补发离线图片：重新登记文件通道与图片推送映射，再发一次卡片
+  private flushQueuedImage(
+    message: MessageInfo,
+    ip: string,
+    meta: Record<string, unknown>,
+    segments: Array<{ kind?: string; value?: string; text?: string }>
+  ): boolean {
+    const service = this.privateService
+    const transfer = this.privateFiles
+    if (service === null || transfer === null) return false
+    const images = segments.filter((part) => part.kind === 'image' && part.value !== undefined)
+    const text = segments
+      .filter((part) => part.kind === 'text')
+      .map((part) => part.text ?? '')
+      .join('')
+    const fileIds = Array.isArray(meta.files) ? (meta.files as string[]) : []
+    if (images.length === 0 || fileIds.length === 0) return false
+    for (const [index, fileTaskId] of fileIds.entries()) {
+      const task = this.repos.files.get(fileTaskId)
+      const value = images[index]?.value
+      if (task === undefined || task === null || value === undefined) continue
+      const fileId = Number(task.fileId)
+      transfer.registerOutgoing({ fileId, path: task.path, size: task.size, window: value })
+      const taskId = this.nextPrivateTaskId(ip)
+      this.privateFileTasks.set(fileId, { fileTaskId: task.id, direction: 'out', taskId, ip })
+      this.privateImagePushes.set(fileId, [{ ip, taskId }])
+    }
+    const msgId = this.allocatePrivateSeq()
+    const payloadId = payloadIdOf(message.meta)
+    service.sendImageCard(
+      ip,
+      msgId,
+      images.map((part) => part.value ?? ''),
+      text,
+      payloadId
+    )
+    this.repos.messages.setRemoteSeq(message.id, msgId)
+    this.repos.messages.setStatus(message.id, 'sending')
+    const updated = this.repos.messages.getMessage(message.id)
+    if (updated !== null) {
+      this.emit({ type: 'message', message: updated })
+    }
+    return true
+  }
+
+  // 补发离线文件：重建发送任务并重新发邀请，对端接受后走正常文件通道
+  private flushQueuedFile(message: MessageInfo, ip: string): boolean {
+    const service = this.privateService
+    const transfer = this.privateFiles
+    if (service === null || transfer === null) return false
+    let fileTaskId = ''
+    try {
+      const meta = JSON.parse(message.meta) as { fileId?: unknown }
+      if (typeof meta.fileId === 'string') fileTaskId = meta.fileId
+    } catch {
+      return false
+    }
+    const task = fileTaskId === '' ? null : this.repos.files.get(fileTaskId)
+    if (task === null || task.state !== 'waiting') return false
+    if (!existsSync(task.path)) {
+      this.repos.messages.setStatus(message.id, 'failed')
+      return true
+    }
+    const fileId = Number(task.fileId)
+    transfer.registerOutgoing({ fileId, path: task.path, size: task.size })
+    const taskId = this.nextPrivateTaskId(ip)
+    this.privateFileTasks.set(fileId, { fileTaskId: task.id, direction: 'out', taskId, ip })
+    const offer = {
+      taskId,
+      fileId,
+      name: task.path,
+      size: task.size,
+      lastModify: fileTimeFromMs(task.mtime * 1000)
+    }
+    if (!service.sendFileOffer(ip, offer)) return false
+    service.sendOperateSendFile(ip, taskId, 2)
+    this.repos.messages.setStatus(message.id, 'waiting')
+    const updated = this.repos.messages.getMessage(message.id)
+    if (updated !== null) {
+      this.emit({ type: 'message', message: updated })
+    }
+    return true
   }
 
   // 联系人从地址改成用户标识时，把联系人、会话、消息与文件任务一起改名
@@ -5427,8 +5706,15 @@ export class AppService {
     }
     if (cmd !== 1010) return
     if (op !== 2) {
-      // 发送方取消：停止本端接收
+      // 发送方取消：还没开始接收就是撤回，气泡直接消失；已经开始则保留为“对方已停止”
       if (task !== null && task.direction === 'in') {
+        if (task.state === 'waiting' && task.messageId !== null) {
+          this.privateFileTasks.delete(Number(task.fileId))
+          this.privateIncomingFiles.delete(entry.fileTaskId)
+          this.dropMessage(task.conversationId, task.messageId)
+          logStartup(`对方撤回文件 ${task.name}`)
+          return
+        }
         this.cancelFile(entry.fileTaskId, { notifyPeer: false, peerStopped: true })
       }
       return

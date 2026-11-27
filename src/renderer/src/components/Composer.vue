@@ -510,6 +510,8 @@ watch(
   async () => {
     await nextTick()
     loadEditor()
+    // 切换会话后直接可以打字，不用再点一下输入框
+    editor.value?.focus()
   }
 )
 

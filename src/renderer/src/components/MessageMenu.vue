@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
-import { Copy, Undo2 } from '@lucide/vue'
+import { Copy, Trash2, Undo2 } from '@lucide/vue'
 import type { MessageInfo } from '../../../shared/domain'
 import { useAppStore } from '../stores/app'
 import { errorMessage } from '../utils/errors'
@@ -16,10 +16,11 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   recall: [message: MessageInfo]
+  remove: [message: MessageInfo]
 }>()
 
 const MENU_WIDTH = 176
-const MENU_HEIGHT = 74
+const MENU_HEIGHT = 107
 
 const store = useAppStore()
 
@@ -46,6 +47,11 @@ function recall(): void {
   emit('close')
 }
 
+function remove(): void {
+  emit('remove', props.message)
+  emit('close')
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') emit('close')
 }
@@ -69,6 +75,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
       <button v-if="canRecall" class="menu-item" role="menuitem" @click="recall">
         <Undo2 :size="14" :stroke-width="1.8" />
         <span>撤回消息</span>
+      </button>
+      <button class="menu-item" role="menuitem" @click="remove">
+        <Trash2 :size="14" :stroke-width="1.8" />
+        <span>删除消息</span>
       </button>
     </div>
   </div>

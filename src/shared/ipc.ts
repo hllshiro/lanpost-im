@@ -42,10 +42,13 @@ export const IPC = {
   messagesAround: 'messages:around',
   messageSend: 'messages:send',
   messageRecall: 'messages:recall',
+  messageDelete: 'messages:delete',
   messageTyping: 'messages:typing',
   conversationRead: 'conversation:read',
   conversationReadAll: 'conversation:read-all',
+  conversationClear: 'conversation:clear',
   conversationDraft: 'conversation:draft',
+  uiConfirm: 'ui:confirm',
   conversationPin: 'conversation:pin',
   peerAlias: 'peer:alias',
   peerMerge: 'peers:merge',
@@ -263,6 +266,8 @@ export type Api = {
   }
   conversations: {
     pin(conversationId: string, pinned: boolean): Promise<void>
+    // 清空本机某会话的全部历史，不影响对端
+    clear(conversationId: string): Promise<void>
     // 一键已读：所有有未读的会话推进水位线并清通知弹窗
     markAllRead(): Promise<void>
   }
@@ -297,6 +302,8 @@ export type Api = {
     applyNwtImport(request: NwtImportRequest): Promise<NwtImportSummary>
   }
   ui: {
+    // 原生确认框；返回 true 表示用户点了“确定”
+    confirm(title: string, message: string): Promise<boolean>
     onOpenSettings(listener: () => void): () => void
     onNotify(listener: (payload: NotifyPayload) => void): () => void
     onSelectConversation(listener: (conversationId: string) => void): () => void
@@ -316,6 +323,8 @@ export type Api = {
     send(request: MessagesSendRequest): Promise<SendTextResult>
     // 撤回自己两分钟内发出的消息
     recall(conversationId: string, messageId: number): Promise<void>
+    // 仅删除本机的一条历史记录，不影响对端
+    delete(conversationId: string, messageId: number): Promise<void>
     // 输入中通知对端，主进程按节流发送
     typing(conversationId: string): Promise<void>
     markRead(conversationId: string, messageId: number): Promise<void>
