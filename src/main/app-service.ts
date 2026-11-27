@@ -2171,6 +2171,10 @@ export class AppService {
           // 网关消息不受 2 分钟窗口限制：agent 常在任务结束后才撤回占位消息
           this.recallMessage(conversationId, messageId, { skipWindow: true })
         },
+        markRead: (conversationId, messageId) => {
+          // 事件推给在线 Agent 后按已消费处理：私聊回执，群只清本机未读
+          this.markRead(conversationId, messageId)
+        },
         subscribe: (listener) => {
           this.gatewayListeners.add(listener)
           return () => {

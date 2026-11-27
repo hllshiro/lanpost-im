@@ -60,6 +60,7 @@ function bridge(overrides: Partial<GatewayBridge> = {}): GatewayBridge {
     sendPrivateImage: async () => ({ imMessageId: 0, nwtMsgId: 0, status: 'sent' }),
     sendGroupImage: async () => ({ imMessageId: 0, nwtMsgId: 0, status: 'sent' }),
     recall: async () => {},
+    markRead: () => {},
     subscribe: () => () => {},
     ...overrides
   }

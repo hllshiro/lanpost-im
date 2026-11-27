@@ -420,6 +420,7 @@ await client.subscribe(['message.received', 'message.deliveryStatus'])
 ```
 
 - 收到图片事件后，先 `GET /media/<attachment_id>` 下载、校验 `x-sha256`，落盘后再 ACK 整条事件；ACK 前服务端不会删除附件。
+- 事件成功推送给任一经认证连接后，服务端会把对应消息标记为已读：私聊向对端发送已读回执，群聊只清除本机未读（群没有已读回执）；通过 `events.resume` 补发的 `message.received` 同样会标记。客户端不需要额外调用。
 
 ### 5.3 `message.deliveryStatus`
 

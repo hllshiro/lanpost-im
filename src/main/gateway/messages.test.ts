@@ -136,6 +136,7 @@ function setup(
       if (recallError.message) throw new Error(recallError.message)
       recalls.push({ conversationId, messageId })
     },
+    markRead: () => {},
     subscribe: (listener) => {
       listeners.push(listener)
       return () => {

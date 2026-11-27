@@ -36,6 +36,8 @@ const recallable = computed(() => {
   }
 })
 
+const isGroupMessage = computed(() => props.message.conversationId.startsWith('group:'))
+
 const statusIcon = computed(() => {
   switch (props.message.status) {
     case 'waiting':
@@ -45,6 +47,7 @@ const statusIcon = computed(() => {
     case 'canceled':
       return CircleAlert
     case 'delivered':
+      return isGroupMessage.value ? CheckCheck : Check
     case 'read':
       return CheckCheck
     default:
@@ -56,6 +59,36 @@ const statusClass = computed(() => {
   if (props.message.status === 'failed') return 'failed'
   if (props.message.status === 'read') return 'read'
   return ''
+})
+
+// 群消息没有已读回执，状态保持原样；私聊只显示“需要用户知道”的状态
+const showStatus = computed(() => {
+  if (!props.own) return false
+  if (isGroupMessage.value) return true
+  switch (props.message.status) {
+    case 'failed':
+    case 'delivered':
+    case 'sending':
+    case 'queued':
+      return true
+    default:
+      return false
+  }
+})
+const statusText = computed(() => {
+  if (isGroupMessage.value) return statusLabel(props.message.status)
+  switch (props.message.status) {
+    case 'delivered':
+      return '未读'
+    case 'failed':
+      return '发送失败'
+    case 'sending':
+      return '发送中'
+    case 'queued':
+      return '等待对方上线'
+    default:
+      return statusLabel(props.message.status)
+  }
 })
 
 const emit = defineEmits<{
@@ -433,14 +466,14 @@ async function cancelFolder(): Promise<void> {
           <span v-if="textBody !== ''" class="text-body">{{ textBody }}</span>
         </div>
 
-        <div v-if="own" class="meta" :class="statusClass">
+        <div v-if="showStatus" class="meta" :class="statusClass">
           <component
             :is="statusIcon"
             :size="12"
             :stroke-width="1.9"
             :class="{ spin: message.status === 'sending' }"
           />
-          <span>{{ statusLabel(message.status) }}</span>
+          <span>{{ statusText }}</span>
         </div>
       </div>
     </div>

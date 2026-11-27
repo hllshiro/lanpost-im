@@ -87,6 +87,9 @@ function fakeHost(
     recallMessage: (conversationId, messageId) => {
       host.sent.push({ kind: 'recall', target: conversationId, reuse: messageId })
     },
+    markRead: (conversationId, messageId) => {
+      host.sent.push({ kind: 'read', target: conversationId, reuse: messageId })
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {
@@ -151,11 +154,13 @@ describe('AppServiceBridge', () => {
     await bridge.sendGroupText('g1', '大家好')
     await bridge.sendPrivateImage(PEER_ID, 'C:/tmp/a.png', 'a.png', 'image/png', 12)
     await bridge.recall(`direct:${PEER_ID}`, 7)
+    bridge.markRead(`direct:${PEER_ID}`, 8)
     expect(host.sent).toEqual([
       { kind: 'private-text', target: PEER_ID, text: '你好' },
       { kind: 'group-text', target: 'g1', text: '大家好' },
       { kind: 'private-image', target: PEER_ID, reuse: 12 },
-      { kind: 'recall', target: `direct:${PEER_ID}`, reuse: 7 }
+      { kind: 'recall', target: `direct:${PEER_ID}`, reuse: 7 },
+      { kind: 'read', target: `direct:${PEER_ID}`, reuse: 8 }
     ])
   })
 

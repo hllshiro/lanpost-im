@@ -85,7 +85,12 @@ export class GatewayServer {
     this.pump = new EventPump((method, params) => {
       if (!this.rpc) return
       const emitter = this.rpc.of(RPC_PATH) as unknown as NamespaceEmitter
+      // 记录推送前订阅该事件的连接数：没有在线订阅者就不算“已转发”
+      const listeners = this.listenerCount(method)
       emitter.emit(method, params)
+      if (method === 'message.received' && listeners > 0) {
+        this.markEventRead(params)
+      }
     })
 
     this.events = new EventLog(this.store, {
@@ -253,6 +258,33 @@ export class GatewayServer {
     }
   }
 
+  private listenerCount(method: string): number {
+    const rpc = this.rpc as unknown as {
+      namespaces?: Record<string, { events?: Record<string, { sockets?: string[] }> }>
+    }
+    const sockets = rpc.namespaces?.[RPC_PATH]?.events?.[method]?.sockets
+    return Array.isArray(sockets) ? sockets.length : 0
+  }
+
+  // 事件已推给至少一个在线订阅者：按已消费处理，标记原消息已读
+  private markEventRead(params: Record<string, unknown>): void {
+    const data = params.data as { conversation_id?: unknown; message_id?: unknown } | undefined
+    const conversationId = data?.conversation_id
+    const messageId = data?.message_id
+    if (typeof conversationId !== 'string' || typeof messageId !== 'string') return
+    const match = /^im:(\d+)$/.exec(messageId)
+    if (match === null) return
+    try {
+      this.options.bridge.markRead(conversationId, Number(match[1]))
+    } catch (error) {
+      this.options.onLog?.('网关标记已读失败', {
+        conversationId,
+        messageId,
+        error: (error as Error).message
+      })
+    }
+  }
+
   private ackEvent(params: Record<string, unknown>): { acked: true; latest_sequence: number } {
     const eventId = params.event_id
     const sequence = params.sequence
@@ -283,6 +315,12 @@ export class GatewayServer {
     }
     const result = this.events.resume(lastSequence)
     if (result.expired) throw gwError('EVENT_CURSOR_EXPIRED')
+    // 补发也是“推给在线连接”，同样按已消费标记原消息已读
+    for (const event of result.events) {
+      if (event.method === 'message.received') {
+        this.markEventRead({ data: event.data })
+      }
+    }
     return {
       latest_sequence: result.latestSequence,
       events: result.events.map((event) => ({

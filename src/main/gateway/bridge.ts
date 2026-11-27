@@ -90,5 +90,7 @@ export interface GatewayBridge {
    * 由 AppService 侧以 skipWindow 方式调用。
    */
   recall(conversationId: string, messageId: number): Promise<void>
+  /** 网关把入站消息推给在线 Agent 后标为已读（私聊会回执，群只清本机未读）。 */
+  markRead(conversationId: string, messageId: number): void
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void
 }

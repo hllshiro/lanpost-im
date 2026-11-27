@@ -20,11 +20,14 @@ const PNG = Buffer.concat([
 
 interface FakeBridge extends GatewayBridge {
   emit: (event: GatewayBridgeEvent) => void
+  markReads: Array<{ conversationId: string; messageId: number }>
 }
 
 function fakeBridge(): FakeBridge {
   const listeners = new Set<(event: GatewayBridgeEvent) => void>()
+  const markReads: Array<{ conversationId: string; messageId: number }> = []
   return {
+    markReads,
     listPeers: () => [
       {
         protocolId: PEER,
@@ -53,6 +56,9 @@ function fakeBridge(): FakeBridge {
     sendPrivateImage: async () => ({ imMessageId: 9, nwtMsgId: 5, status: 'sent' }),
     sendGroupImage: async () => ({ imMessageId: 10, nwtMsgId: 6, status: 'sent' }),
     recall: async () => {},
+    markRead: (conversationId: string, messageId: number) => {
+      markReads.push({ conversationId, messageId })
+    },
     subscribe: (listener) => {
       listeners.add(listener)
       return () => {
@@ -225,6 +231,11 @@ describe('GatewayServer', () => {
     const event = await received
     expect(event).toMatchObject({ method: 'message.received', sequence: 1 })
     expect(event.data).toMatchObject({ message_id: 'im:21' })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(bridge.markReads).toContainEqual({
+      conversationId: `direct:${PEER}`,
+      messageId: 21
+    })
   }, 20000)
 
   it('未订阅的连接收不到事件；events.resume 能补发', async () => {
@@ -278,6 +289,39 @@ describe('GatewayServer', () => {
       events: unknown[]
     }
     expect(empty.events).toHaveLength(0)
+  }, 20000)
+
+  it('没有订阅者时推送不标记已读，events.resume 补发后标记', async () => {
+    const { port, bridge } = await started()
+    const client = await connect(port)
+    clients.push(client)
+    await client.login({ token: TOKEN })
+
+    bridge.emit({
+      kind: 'text-in',
+      imMessageId: 23,
+      conversationId: `direct:${PEER}`,
+      conversationType: 'private',
+      sender: {
+        protocolId: PEER,
+        username: 'alice',
+        displayName: 'Alice',
+        hostname: 'DESKTOP-A'
+      },
+      text: '无人订阅',
+      timestamp: 2
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(bridge.markReads).toEqual([])
+
+    const resumed = (await client.call('events.resume', { last_sequence: 0 })) as {
+      events: Array<Record<string, unknown>>
+    }
+    expect(resumed.events).toHaveLength(1)
+    expect(bridge.markReads).toContainEqual({
+      conversationId: `direct:${PEER}`,
+      messageId: 23
+    })
   }, 20000)
 
   it('/media 需要 Bearer，上传后可原样取回', async () => {

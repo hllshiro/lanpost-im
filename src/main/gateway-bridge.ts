@@ -44,6 +44,7 @@ export interface GatewayBridgeHost {
   ): GatewaySendResult
   sendGroupImage(groupId: string, path: string, name: string, mimeType: string): GatewaySendResult
   recallMessage(conversationId: string, messageId: number): void
+  markRead(conversationId: string, messageId: number): void
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void
 }
 
@@ -130,6 +131,10 @@ export class AppServiceBridge implements GatewayBridge {
 
   async recall(conversationId: string, messageId: number): Promise<void> {
     this.host.recallMessage(conversationId, messageId)
+  }
+
+  markRead(conversationId: string, messageId: number): void {
+    this.host.markRead(conversationId, messageId)
   }
 
   subscribe(listener: (event: GatewayBridgeEvent) => void): () => void {
