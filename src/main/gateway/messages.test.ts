@@ -634,18 +634,32 @@ describe('MessageSender.recall', () => {
     })
   })
 
-  it('群消息不能撤回，返回 -32023', async () => {
-    const { sender, recalls } = setup()
+  it('群消息也可以撤回，按群会话调用 bridge', async () => {
+    const { sender, recalls, store } = setup()
     await sender.sendGroup({
       request_id: requestId(),
       group_id: 'g-1',
       content: { type: 'text', text: '群消息' }
     })
-    await expect(sender.recall({ message_id: 'im:43' })).rejects.toMatchObject({
-      rpcCode: -32023,
-      rpcData: { reason: 'group_unsupported' }
+    await expect(sender.recall({ message_id: 'im:43' })).resolves.toEqual({
+      recalled: true,
+      message_id: 'im:43'
     })
-    expect(recalls).toHaveLength(0)
+    expect(recalls).toEqual([{ conversationId: 'group:g-1', messageId: 43 }])
+    expect(store.messageById('im:43')?.status).toBe('recalled')
+  })
+
+  it('群成员都不在线时撤回返回 -32024', async () => {
+    const { sender, recallError } = setup()
+    await sender.sendGroup({
+      request_id: requestId(),
+      group_id: 'g-1',
+      content: { type: 'text', text: '群消息' }
+    })
+    recallError.message = '群成员都不在线'
+    await expect(sender.recall({ message_id: 'im:43' })).rejects.toMatchObject({
+      rpcCode: -32024
+    })
   })
 
   it('对端离线返回 -32024，业务拒绝返回 -32023', async () => {

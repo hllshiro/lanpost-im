@@ -61,7 +61,7 @@ import type {
 import { IPC } from '../shared/ipc'
 import type { RpcSettings, Settings } from '../shared/settings'
 import type { GatewayStatus } from '../shared/ipc'
-import { createPayloadId } from './protocol/private/messages'
+import { createPayloadId, messagePayloadJson } from './protocol/private/messages'
 import type { PrivateFileOffer, PrivateImageRef } from './protocol/private/messages'
 import type {
   PrivateCardNode,
@@ -583,8 +583,10 @@ export class AppService {
           onFolderReverse: (ip, taskId) => this.handlePrivateFolderReverse(ip, taskId),
           onGroupInfo: (ip, info) => this.handleGroupInfo(ip, info),
           onGroupUsers: (ip, info, members) => this.handleGroupUsers(ip, info, members),
-          onGroupMessage: (ip, groupId, msgId, text, images, files, segments) =>
-            this.handleGroupMessage(ip, groupId, msgId, text, images, files, segments),
+          onGroupMessage: (ip, groupId, msgId, text, images, files, segments, payloadId) =>
+            this.handleGroupMessage(ip, groupId, msgId, text, images, files, segments, payloadId),
+          onGroupRecall: (ip, groupId, msgId, targetId) =>
+            this.handleGroupRecall(ip, groupId, msgId, targetId),
           onShareDownload: (ip, reqId, shareId) =>
             this.handleGroupShareDownload(ip, reqId, shareId),
           onShareDownloadFolder: (ip, reqId, shareId, channelId) =>
@@ -1180,7 +1182,8 @@ export class AppService {
     text: string,
     images: PrivateImageRef[],
     files: PrivateGroupFileRef[],
-    segments: PrivateContentSegment[]
+    segments: PrivateContentSegment[],
+    payloadId: string
   ): void {
     try {
       const group = this.repos.groups.get(groupId)
@@ -1208,6 +1211,7 @@ export class AppService {
         senderId,
         senderName: senderName ?? ip
       }
+      if (payloadId !== '') metaRecord.nwtPayloadId = payloadId
       if (stickers.length > 0) metaRecord.sticker = stickers[0].value
       if (segments.length > 0) metaRecord.segments = segments
       const meta = JSON.stringify(metaRecord)
@@ -1237,6 +1241,32 @@ export class AppService {
     } catch (error) {
       logStartup(`私有群消息处理失败：${(error as Error).message}`)
     }
+  }
+
+  // 群撤回也是一条 3011，按 retrieve.v 找回原消息，删掉后留一条系统提示
+  private handleGroupRecall(ip: string, groupId: string, msgId: number, targetId: string): void {
+    void msgId
+    const conversationId = `group:${groupId}`
+    const message = this.repos.messages.findByPayloadId(conversationId, targetId)
+    if (message === null) {
+      logStartup(`群撤回找不到原消息 群=${groupId} 目标=${targetId}`)
+      return
+    }
+    const senderId = this.privateService?.peerUserId(ip) ?? ''
+    const senderName =
+      this.repos.groups.members(groupId).find((member) => member.userId === senderId)?.name ?? ip
+    this.dropMessage(conversationId, message.id)
+    const notice = this.repos.messages.insertIncoming(
+      conversationId,
+      `${senderName} 撤回了一条消息`,
+      0,
+      'system'
+    )
+    this.repos.conversations.touch(conversationId, Date.now(), 0)
+    this.emit({ type: 'message-removed', conversationId, messageId: message.id })
+    this.emit({ type: 'message', message: notice })
+    this.emitConversation(conversationId)
+    logStartup(`群撤回消息 群=${groupId} 目标=${targetId} 来自=${senderName}`)
   }
 
   // 群文件夹：消息里只有 share id，发 5006 带上本机生成的通道号，发送方随后连我们的文件夹端口
@@ -2096,19 +2126,20 @@ export class AppService {
     const members = this.repos.groups.members(groupId)
     const selfId = privateUserId(this.settings.get())
     const msgId = this.allocatePrivateSeq()
+    const payloadId = createPayloadId()
     let delivered = 0
     for (const member of members) {
       if (member.userId === selfId) continue
       const ip = service.peerIpByUserId(member.userId)
       if (ip === null) continue
-      if (service.isReady(ip) && service.sendGroupMessage(ip, groupId, msgId, text)) {
+      if (service.isReady(ip) && service.sendGroupMessage(ip, groupId, msgId, text, payloadId)) {
         delivered += 1
       }
     }
     if (delivered === 0 && options.allowEmpty !== true) {
       throw new Error('群成员都不在线')
     }
-    const meta = JSON.stringify({ source: 'private-group', groupId })
+    const meta = JSON.stringify({ source: 'private-group', groupId, nwtPayloadId: payloadId })
     return {
       message: this.recordOutgoing(
         conversation.id,
@@ -5105,7 +5136,7 @@ export class AppService {
   }
 
   // 撤回自己的消息：两分钟内有效，删掉本地消息并通知对端；
-  // 网关调用时跳过时间窗口（agent 任务可能跑很久）
+  // 网关调用时跳过时间窗口（agent 任务可能跑很久）；群撤回广播给在线成员
   recallMessage(
     conversationId: string,
     messageId: number,
@@ -5114,9 +5145,6 @@ export class AppService {
     const conversation = this.repos.conversations.get(conversationId)
     if (conversation === null) {
       throw new Error('会话不存在')
-    }
-    if (conversation.kind !== 'direct' || conversation.peerKey === null) {
-      throw new Error('群消息暂不支持撤回')
     }
     const message = this.repos.messages.getMessage(messageId)
     if (message === null || message.direction !== 'out' || message.kind === 'system') {
@@ -5129,13 +5157,55 @@ export class AppService {
     if (payloadId === '') {
       throw new Error('这条消息不支持撤回')
     }
-    const peer = this.repos.peers.get(conversation.peerKey)
+    // 撤回帧里的 m 要放原消息整段 JSON；文字消息可以按原消息号重建
+    const originalJson = message.kind === 'text' ? messagePayloadJson(message.text, payloadId) : ''
     const service = this.privateService
-    if (peer === null || service === null || !service.isReady(peer.ip)) {
+    if (service === null) {
+      throw new Error('内网通私有会话未就绪，请稍后重试')
+    }
+    if (conversation.kind === 'group') {
+      const groupId = conversationId.startsWith('group:') ? conversationId.slice(6) : ''
+      if (groupId === '') {
+        throw new Error('会话不存在')
+      }
+      const selfId = privateUserId(this.settings.get())
+      const seq = this.allocatePrivateSeq()
+      let sent = 0
+      for (const member of this.repos.groups.members(groupId)) {
+        if (member.userId === selfId) continue
+        const ip = service.peerIpByUserId(member.userId)
+        if (ip === null || !service.isReady(ip)) continue
+        if (service.sendGroupRecall(ip, groupId, seq, payloadId, originalJson)) {
+          sent += 1
+        }
+      }
+      if (sent === 0) {
+        throw new Error('群成员都不在线')
+      }
+      this.dropMessage(conversationId, message.id)
+      const notice = this.repos.messages.insertOutgoing(
+        conversationId,
+        '你撤回了一条消息',
+        0,
+        'system'
+      )
+      this.repos.messages.setStatus(notice.id, 'sent')
+      this.repos.conversations.touch(conversationId, Date.now(), 0)
+      this.emit({ type: 'message-removed', conversationId, messageId: message.id })
+      this.emit({ type: 'message', message: notice })
+      this.emitConversation(conversationId)
+      logStartup(`撤回群消息 群=${groupId} 消息=${messageId} 广播=${sent}`)
+      return
+    }
+    if (conversation.kind !== 'direct' || conversation.peerKey === null) {
+      throw new Error('会话不存在')
+    }
+    const peer = this.repos.peers.get(conversation.peerKey)
+    if (peer === null || !service.isReady(peer.ip)) {
       throw new Error('联系人不在线')
     }
     const seq = this.allocatePrivateSeq()
-    if (!service.sendRecall(peer.ip, seq, payloadId)) {
+    if (!service.sendRecall(peer.ip, seq, payloadId, originalJson)) {
       throw new Error('内网通私有会话未就绪，请稍后重试')
     }
     this.dropMessage(conversationId, message.id)

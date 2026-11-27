@@ -7,6 +7,7 @@ import {
   groupPushUserXml,
   groupInfoRspXml,
   groupSendXml,
+  groupRecallXml,
   handshakeXml,
   heartbeatXml,
   helloFrame,
@@ -20,6 +21,7 @@ import {
   readyXml,
   sendFileXml,
   recallMsgXml,
+  messagePayloadJson,
   sendMsgAckXml,
   sendMsgXml,
   sendWrittingXml,
@@ -83,6 +85,28 @@ describe('private messages', () => {
     expect(xml).toContain('&quot;m&quot;&nbsp;:&nbsp;&quot;abc123&quot;')
     const parsed = parsePrivate(1004, xml)
     expect(parsed).toMatchObject({ kind: 'recall', msgId: 11, targetId: 'abc123' })
+  })
+
+  it('puts the original JSON into recall retrieve.m when provided', () => {
+    const original = '{"id":"abc123","type":"0"}'
+    const xml = recallMsgXml(12, 'abc123', original)
+    const parsed = parsePrivate(1004, xml)
+    expect(parsed).toMatchObject({ kind: 'recall', msgId: 12, targetId: 'abc123' })
+    expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;4&quot;')
+  })
+
+  it('parses a group recall as a 3011 with retrieve.v', () => {
+    const original = messagePayloadJson('撤回我', 'abc123')
+    const xml = groupRecallXml('3793f2276684a242a0b0aabc68b3660b', 9, 'abc123', original)
+    const parsed = parsePrivate(3011, xml)
+    expect(parsed).toEqual({
+      kind: 'group-recall',
+      groupId: '3793f2276684a242a0b0aabc68b3660b',
+      msgId: 9,
+      targetId: 'abc123'
+    })
+    expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;4&quot;')
+    expect(xml).toContain('对方请求撤回一条消息')
   })
 
   it('builds X_SEND_MSG with the captured JSON shape', () => {
@@ -458,7 +482,8 @@ describe('private group messages', () => {
       text: '大家好',
       images: [],
       files: [],
-      segments: [{ kind: 'text', text: '大家好' }]
+      segments: [{ kind: 'text', text: '大家好' }],
+      payloadId: expect.stringMatching(/^[0-9a-f]{32}$/)
     })
   })
 

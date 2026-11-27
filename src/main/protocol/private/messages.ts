@@ -172,7 +172,10 @@ export type IncomingPrivate =
       images: PrivateImageRef[]
       files: PrivateGroupFileRef[]
       segments: PrivateContentSegment[]
+      // 载荷里的 32 位消息号，群撤回时用它指向原消息
+      payloadId: string
     }
+  | { kind: 'group-recall'; groupId: string; msgId: number; targetId: string }
   | { kind: 'share-download'; reqId: number; shareId: string }
   | { kind: 'share-download-folder'; reqId: number; shareId: string; channelId: string }
   | {
@@ -330,6 +333,11 @@ export function messageTextJson(text: string): string {
   return textJsonBody(text).replace(/ /g, XML_SPACE).replace(/"/g, XML_QUOTE)
 }
 
+// 撤回时要把原消息整段 JSON 放回 retrieve.m，这里按原消息号重建同样的文本载荷
+export function messagePayloadJson(text: string, payloadId: string): string {
+  return textJsonBody(text, payloadId)
+}
+
 function escapeMsgBody(xml: string): string {
   const open = '<MSG>'
   const close = '</MSG>'
@@ -360,13 +368,13 @@ export function sendWrittingXml(type = 0): string {
   return encodeWritting({ Docver: DOCVER, Type: type })
 }
 
-// 撤回：内网通把撤回放在普通消息的载荷里，dt 里是 {"retrieve":{"m":"<原消息号>"}}
-export function recallMsgXml(msgId: number, targetId: string): string {
+// 撤回：内网通把撤回放在普通消息的载荷里，type=4，dt 里是 compatible 提示加 retrieve
+export function recallMsgXml(msgId: number, targetId: string, originalJson = ''): string {
   const xml = encodeChatMsg({
     Docver: DOCVER,
     MsgID: msgId,
     Receipt: 0,
-    Msg: recallJsonBody(targetId),
+    Msg: recallJsonBody(targetId, originalJson),
     MsgTime: 0,
     Offline: 0,
     HideRecord: 0
@@ -374,19 +382,23 @@ export function recallMsgXml(msgId: number, targetId: string): string {
   return escapeMsgBody(xml)
 }
 
-function recallJsonBody(targetId: string): string {
+// m 放原消息整段 JSON（老版本看的就是它），v 是原消息号；没有原 JSON 时退回只带消息号
+function recallJsonBody(targetId: string, originalJson = ''): string {
   const id = randomBytes(16).toString('hex')
+  const original = originalJson === '' ? targetId : originalJson
   return [
     '{',
     '   "app" : "shiyeline",',
     '   "dt" : [',
     '      {',
-    '         "retrieve" : {',
-    `            "m" : ${JSON.stringify(targetId)}`,
+    '         "txt" : {',
+    '            "t" : "compatible",',
+    '            "v" : "对方请求撤回一条消息，当前版本不支持。请升级到最新版本。"',
     '         }',
     '      },',
     '      {',
     '         "retrieve" : {',
+    `            "m" : ${JSON.stringify(original)},`,
     `            "v" : ${JSON.stringify(targetId)}`,
     '         }',
     '      }',
@@ -395,7 +407,7 @@ function recallJsonBody(targetId: string): string {
     '      "s" : "10"',
     '   },',
     `   "id" : "${id}",`,
-    '   "type" : "0",',
+    '   "type" : "4",',
     '   "ver" : "6.0"',
     '}'
   ].join('\n')
@@ -675,8 +687,56 @@ export function groupKickXml(groupId: string): string {
   return `<X_QGROUP_KICK docver="1"><QGROUP_ID>${escapeXmlText(groupId)}</QGROUP_ID></X_QGROUP_KICK>`
 }
 
-export function groupSendXml(groupId: string, msgId: number, text: string): string {
-  const body = textJsonBody(text)
+export function groupSendXml(
+  groupId: string,
+  msgId: number,
+  text: string,
+  payloadId?: string
+): string {
+  const body = textJsonBody(text, payloadId)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+  const xml = `<X_QGROUP_SEND_MSG docver="1"><QGROUP_ID>${escapeXmlText(groupId)}</QGROUP_ID><MSG_ID>${msgId}</MSG_ID><MSG>${body}</MSG><HIDE_RECORD>0</HIDE_RECORD></X_QGROUP_SEND_MSG>`
+  return escapeMsgBody(xml)
+}
+
+// 群撤回：真实客户端没有独立命令，就是一条 type=4 的群消息，
+// dt 里 compatible 是给老版本看的提示，retrieve.v 才是被撤回消息号。
+export function groupRecallXml(
+  groupId: string,
+  msgId: number,
+  targetId: string,
+  originalJson = ''
+): string {
+  const original = originalJson === '' ? targetId : originalJson
+  const body = [
+    '{',
+    '   "app" : "shiyeline",',
+    '   "dt" : [',
+    '      {',
+    '         "txt" : {',
+    '            "t" : "compatible",',
+    '            "v" : "对方请求撤回一条消息，当前版本不支持。请升级到最新版本。"',
+    '         }',
+    '      },',
+    '      {',
+    '         "retrieve" : {',
+    `            "m" : ${JSON.stringify(original)},`,
+    `            "v" : ${JSON.stringify(targetId)}`,
+    '         }',
+    '      }',
+    '   ],',
+    '   "ft" : {',
+    '      "s" : "10"',
+    '   },',
+    `   "id" : "${randomBytes(16).toString('hex')}",`,
+    '   "type" : "4",',
+    '   "ver" : "6.0"',
+    '}'
+  ]
+    .join('\n')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -1289,11 +1349,17 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
       const groupId = tagText(xml, 'QGROUP_ID')
       const msgId = Number(tagText(xml, 'MSG_ID') ?? '0')
       const body = tagText(xml, 'MSG')
+      if (groupId === null) return unrecognized(cmd)
+      // 群撤回也是一条 3011：type=4，retrieve.v 指向原消息号
+      const targetId = body === null ? '' : recallTargetFromJson(body)
+      if (targetId !== '') {
+        return { kind: 'group-recall', groupId, msgId, targetId }
+      }
       const images = body === null ? [] : imageRefsFromJson(body)
       const files = body === null ? [] : groupFilesFromJson(body)
       const text = body === null ? null : textFromJson(body)
       // 纯图片/纯文件的群消息没有可读文本，用占位文字落库
-      if (groupId === null || (text === null && images.length === 0 && files.length === 0)) {
+      if (text === null && images.length === 0 && files.length === 0) {
         return unrecognized(cmd)
       }
       const stickersOnly = images.length > 0 && images.every((ref) => ref.sticker === true)
@@ -1311,7 +1377,8 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
         text: images.length > 0 && textOnly !== '' ? textOnly : (text ?? fallback),
         images,
         files,
-        segments
+        segments,
+        payloadId: body === null ? '' : payloadIdFromJson(body)
       }
     }
     case CMD.SHARE_DOWNLOAD: {

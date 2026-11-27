@@ -37,7 +37,7 @@ function usage() {
       '  listen                     订阅并打印事件（Ctrl+C 退出）',
       '  upload <file> [protocol_id] 上传图片，可选地发给联系人',
       '  groups [group_id]          列出群；给了群号则列出群成员',
-      '  recall <im:编号>           撤回网关自己发出的私聊消息'
+      '  recall <im:编号>           撤回网关自己发出的私聊或群消息'
     ].join('\n')
   )
   process.exit(1)

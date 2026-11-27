@@ -70,6 +70,8 @@ function makeSession(
       onGroupUsers: (info, members) => events.push(`group-users:${info.id}:${members.length}`),
       onGroupMessage: (groupId, msgId, text, images, files) =>
         events.push(`group-msg:${groupId}:${msgId}:${text}:${images.length}:${files.length}`),
+      onGroupRecall: (groupId, msgId, targetId) =>
+        events.push(`group-recall:${groupId}:${msgId}:${targetId}`),
       onShareDownload: (reqId, shareId) => events.push(`share-dl:${reqId}:${shareId}`),
       onShareDownloadFolder: (reqId, shareId, channelId) =>
         events.push(`share-dl-folder:${reqId}:${shareId}:${channelId}`),

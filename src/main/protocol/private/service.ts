@@ -83,8 +83,10 @@ export interface PrivateServiceOptions {
       text: string,
       images: PrivateImageRef[],
       files: PrivateGroupFileRef[],
-      segments: PrivateContentSegment[]
+      segments: PrivateContentSegment[],
+      payloadId: string
     ): void
+    onGroupRecall(ip: string, groupId: string, msgId: number, targetId: string): void
     onGroupReqInfo(ip: string, groupId: string): void
     onGroupInfoRsp(ip: string, ret: number, groupId: string, info: PrivateGroupInfo | null): void
     onGroupDismiss(ip: string, groupId: string): void
@@ -446,10 +448,10 @@ export class PrivateService {
     return session !== undefined && session.state === 'ready' ? session.sendTyping() : false
   }
 
-  sendRecall(ip: string, msgId: number, targetId: string): boolean {
+  sendRecall(ip: string, msgId: number, targetId: string, originalJson = ''): boolean {
     const session = this.sessions.get(ip)
     return session !== undefined && session.state === 'ready'
-      ? session.sendRecall(msgId, targetId)
+      ? session.sendRecall(msgId, targetId, originalJson)
       : false
   }
 
@@ -522,8 +524,24 @@ export class PrivateService {
     this.sessions.get(ip)?.sendReverseFolderReq(taskId)
   }
 
-  sendGroupMessage(ip: string, groupId: string, msgId: number, text: string): boolean {
-    return this.sessions.get(ip)?.sendGroupMessage(groupId, msgId, text) ?? false
+  sendGroupMessage(
+    ip: string,
+    groupId: string,
+    msgId: number,
+    text: string,
+    payloadId?: string
+  ): boolean {
+    return this.sessions.get(ip)?.sendGroupMessage(groupId, msgId, text, payloadId) ?? false
+  }
+
+  sendGroupRecall(
+    ip: string,
+    groupId: string,
+    msgId: number,
+    targetId: string,
+    originalJson = ''
+  ): boolean {
+    return this.sessions.get(ip)?.sendGroupRecall(groupId, msgId, targetId, originalJson) ?? false
   }
 
   sendGroupPushUser(ip: string, info: PrivateGroupInfo, members: PrivateGroupMember[]): boolean {
@@ -868,8 +886,19 @@ export class PrivateService {
       onFolderReverse: (taskId) => this.options.callbacks.onFolderReverse(ip, taskId),
       onGroupInfo: (info) => this.options.callbacks.onGroupInfo(ip, info),
       onGroupUsers: (info, members) => this.options.callbacks.onGroupUsers(ip, info, members),
-      onGroupMessage: (groupId, msgId, text, images, files, segments) =>
-        this.options.callbacks.onGroupMessage(ip, groupId, msgId, text, images, files, segments),
+      onGroupMessage: (groupId, msgId, text, images, files, segments, payloadId) =>
+        this.options.callbacks.onGroupMessage(
+          ip,
+          groupId,
+          msgId,
+          text,
+          images,
+          files,
+          segments,
+          payloadId
+        ),
+      onGroupRecall: (ip, groupId, msgId, targetId) =>
+        this.options.callbacks.onGroupRecall(ip, groupId, msgId, targetId),
       onGroupReqInfo: (groupId) => this.options.callbacks.onGroupReqInfo(ip, groupId),
       onGroupInfoRsp: (ret, groupId, info) =>
         this.options.callbacks.onGroupInfoRsp(ip, ret, groupId, info),

@@ -8,6 +8,7 @@ import { walkRichCopy, writeRichCopy, type RichCopyPart } from '../utils/rich-co
 import ImageMenu from './ImageMenu.vue'
 import ImageViewer from './ImageViewer.vue'
 import MessageBubble from './MessageBubble.vue'
+import MessageMenu from './MessageMenu.vue'
 
 const props = defineProps<{
   messages: MessageInfo[]
@@ -54,14 +55,30 @@ const newBelow = ref(0)
 // 单击图片放大查看，右键出图片菜单
 const viewer = ref<FileTaskInfo | null>(null)
 const menu = ref<{ file: FileTaskInfo; x: number; y: number } | null>(null)
+// 消息右键菜单：复制/撤回；同一时间只开一个菜单
+const messageMenu = ref<{ message: MessageInfo; x: number; y: number; canRecall: boolean } | null>(
+  null
+)
 
 function openViewer(file: FileTaskInfo): void {
   menu.value = null
+  messageMenu.value = null
   viewer.value = file
 }
 
 function openMenu(file: FileTaskInfo, event: MouseEvent): void {
+  messageMenu.value = null
   menu.value = { file, x: event.clientX, y: event.clientY }
+}
+
+function openMessageMenu(message: MessageInfo, event: MouseEvent, canRecall: boolean): void {
+  menu.value = null
+  messageMenu.value = { message, x: event.clientX, y: event.clientY, canRecall }
+}
+
+function recallFromMenu(message: MessageInfo): void {
+  messageMenu.value = null
+  emit('recall', message.id)
 }
 
 // 群消息按 meta.senderId 找发送者头像；私聊统一用对端头像
@@ -342,7 +359,7 @@ function onCopy(event: ClipboardEvent): void {
             :flash="row.message.id === flashId"
             @preview="openViewer"
             @menu="openMenu"
-            @recall="emit('recall', row.message.id)"
+            @message-menu="openMessageMenu"
           />
         </template>
 
@@ -360,6 +377,15 @@ function onCopy(event: ClipboardEvent): void {
 
     <ImageViewer v-if="viewer" :file="viewer" @close="viewer = null" />
     <ImageMenu v-if="menu" :file="menu.file" :x="menu.x" :y="menu.y" @close="menu = null" />
+    <MessageMenu
+      v-if="messageMenu"
+      :message="messageMenu.message"
+      :x="messageMenu.x"
+      :y="messageMenu.y"
+      :can-recall="messageMenu.canRecall"
+      @close="messageMenu = null"
+      @recall="recallFromMenu"
+    />
   </div>
 </template>
 

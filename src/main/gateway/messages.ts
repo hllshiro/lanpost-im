@@ -127,7 +127,6 @@ function recallError(error: unknown): GwError {
   const text = error instanceof Error ? error.message : ''
   if (text.includes('超过 2 分钟'))
     return gwError('RECALL_NOT_ALLOWED', { reason: 'window_expired' })
-  if (text.includes('群消息')) return gwError('RECALL_NOT_ALLOWED', { reason: 'group_unsupported' })
   if (text.includes('只能撤回')) return gwError('RECALL_NOT_ALLOWED', { reason: 'not_sender' })
   if (text.includes('不支持撤回')) return gwError('RECALL_NOT_ALLOWED', { reason: 'unsupported' })
   if (text.includes('不在线') || text.includes('未就绪')) return gwError('PEER_OFFLINE')
@@ -196,7 +195,7 @@ export class MessageSender {
   }
 
   /**
-   * 撤回：只允许撤回网关自己发出的私聊消息；重复撤回按幂等成功处理。
+   * 撤回：只能撤回网关自己发出的消息（私聊或群聊）；重复撤回按幂等成功处理。
    * 时间窗口由 AppService 的 skipWindow 跳过，网关不检查 2 分钟限制。
    */
   async recall(params: Record<string, unknown>): Promise<RecallResult> {
@@ -208,9 +207,6 @@ export class MessageSender {
     if (!row || row.direction !== 'out') throw gwError('MESSAGE_NOT_FOUND')
     if (row.status === 'recalled') {
       return Promise.resolve({ recalled: true, message_id: messageId })
-    }
-    if (row.conversation_type !== 'private') {
-      throw gwError('RECALL_NOT_ALLOWED', { reason: 'group_unsupported' })
     }
     return this.doRecall(row)
   }

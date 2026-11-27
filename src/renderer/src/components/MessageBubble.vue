@@ -24,9 +24,9 @@ const props = defineProps<{
 
 const store = useAppStore()
 
-// 自己两分钟内发出的一对一消息可以撤回，群消息暂不提供
+// 自己两分钟内发出的文字消息可以撤回，私聊和群一致；撤回入口在右键菜单里
 const recallable = computed(() => {
-  if (!props.own || props.group || props.message.kind === 'system') return false
+  if (!props.own || props.message.kind === 'system') return false
   if (Date.now() - props.message.createdAt > 2 * 60 * 1000) return false
   try {
     const meta = JSON.parse(props.message.meta) as Record<string, unknown>
@@ -61,7 +61,7 @@ const statusClass = computed(() => {
 const emit = defineEmits<{
   preview: [file: FileTaskInfo]
   menu: [file: FileTaskInfo, event: MouseEvent]
-  recall: []
+  'message-menu': [message: MessageInfo, event: MouseEvent, canRecall: boolean]
 }>()
 
 function previewImage(file: FileTaskInfo): void {
@@ -69,7 +69,13 @@ function previewImage(file: FileTaskInfo): void {
 }
 
 function openImageMenu(file: FileTaskInfo, event: MouseEvent): void {
+  // 图片有独立的右键菜单，不要再冒泡到整条消息的菜单
+  event.stopPropagation()
   emit('menu', file, event)
+}
+
+function openMessageMenu(event: MouseEvent): void {
+  emit('message-menu', props.message, event, recallable.value)
 }
 
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|bmp|webp|avif|tiff?)$/i
@@ -335,14 +341,13 @@ async function cancelFolder(): Promise<void> {
       <span>{{ message.text }}</span>
     </div>
 
-    <div v-else class="row" :class="{ own }">
+    <div v-else class="row" :class="{ own }" @contextmenu.prevent="openMessageMenu">
       <span class="avatar" :class="own ? 'own' : 'other'">
         <img v-if="avatarUrl(avatarMd5) !== ''" :src="avatarUrl(avatarMd5)" alt="" />
         <template v-else>{{ own ? ownInitial : otherInitial }}</template>
       </span>
 
       <div class="content">
-        <button v-if="recallable" class="recall-link" @click="emit('recall')">撤回</button>
         <span v-if="senderLabel !== ''" class="sender">{{ senderLabel }}</span>
         <div v-if="message.kind === 'folder'" class="bubble folder-bubble">
           <div class="folder-card">
@@ -537,28 +542,6 @@ async function cancelFolder(): Promise<void> {
   min-width: 0;
   /* 宽窗口下气泡贴着两侧，正文行宽仍控制在易读范围 */
   max-width: min(60%, 640px);
-}
-
-.recall-link {
-  position: absolute;
-  top: -2px;
-  right: 0;
-  transform: translateY(-100%);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--text-faint);
-  font-size: 11px;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-}
-
-.row:hover .recall-link {
-  opacity: 1;
-}
-
-.recall-link:hover {
-  color: var(--accent);
 }
 
 .row.own .content {

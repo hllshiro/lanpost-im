@@ -41,6 +41,7 @@ import {
   richCardXml,
   groupFileXml,
   groupSendXml,
+  groupRecallXml,
   groupInfoRspXml,
   groupReqInfoXml,
   groupExitXml,
@@ -161,8 +162,10 @@ export interface SessionCallbacks {
     text: string,
     images: PrivateImageRef[],
     files: PrivateGroupFileRef[],
-    segments: PrivateContentSegment[]
+    segments: PrivateContentSegment[],
+    payloadId: string
   ): void
+  onGroupRecall(ip: string, groupId: string, msgId: number, targetId: string): void
   onGroupReqInfo(groupId: string): void
   onGroupInfoRsp(ret: number, groupId: string, info: PrivateGroupInfo | null): void
   onGroupDismiss(groupId: string): void
@@ -231,6 +234,7 @@ function describeError(error: unknown): string {
 
 export class PrivateSession {
   private readonly role: 'client' | 'server'
+  private readonly remoteIp: string
   private readonly remoteLabel: string
   private readonly identity: { userId: string; peerId: Buffer }
   private readonly profile: PrivateProfile
@@ -262,6 +266,7 @@ export class PrivateSession {
 
   constructor(options: PrivateSessionOptions) {
     this.role = options.role
+    this.remoteIp = options.remoteIp
     this.remoteLabel = `${options.remoteIp}:${options.remotePort}`
     this.identity = options.identity
     this.profile = options.profile
@@ -356,9 +361,11 @@ export class PrivateSession {
     return true
   }
 
-  sendRecall(msgId: number, targetId: string): boolean {
+  sendRecall(msgId: number, targetId: string, originalJson = ''): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
-    const seqs = this.reliable.send(encodeFrame(CMD_SEND_MSG, recallMsgXml(msgId, targetId)))
+    const seqs = this.reliable.send(
+      encodeFrame(CMD_SEND_MSG, recallMsgXml(msgId, targetId, originalJson))
+    )
     for (const seq of seqs) {
       this.messageSeqs.set(seq, msgId)
     }
@@ -439,9 +446,20 @@ export class PrivateSession {
   }
 
   // 群消息与建群推送都走可靠通道；群消息没有 ACK，送达靠 ENet 本身
-  sendGroupMessage(groupId: string, msgId: number, text: string): boolean {
+  sendGroupMessage(groupId: string, msgId: number, text: string, payloadId?: string): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
-    this.reliable.send(encodeFrame(CMD_QGROUP_SEND_MSG, groupSendXml(groupId, msgId, text)))
+    this.reliable.send(
+      encodeFrame(CMD_QGROUP_SEND_MSG, groupSendXml(groupId, msgId, text, payloadId))
+    )
+    return true
+  }
+
+  // 群撤回：广播一条 type=4 的 3011，没有 ACK
+  sendGroupRecall(groupId: string, msgId: number, targetId: string, originalJson = ''): boolean {
+    if (this.currentState !== 'ready' || this.reliable === null) return false
+    this.reliable.send(
+      encodeFrame(CMD_QGROUP_SEND_MSG, groupRecallXml(groupId, msgId, targetId, originalJson))
+    )
     return true
   }
 
@@ -932,7 +950,16 @@ export class PrivateSession {
           incoming.text,
           incoming.images,
           incoming.files,
-          incoming.segments
+          incoming.segments,
+          incoming.payloadId
+        )
+        return
+      case 'group-recall':
+        this.callbacks.onGroupRecall(
+          this.remoteIp,
+          incoming.groupId,
+          incoming.msgId,
+          incoming.targetId
         )
         return
       case 'share-download':

@@ -99,6 +99,7 @@ function options(
       onGroupInfo: () => {},
       onGroupUsers: () => {},
       onGroupMessage: () => {},
+      onGroupRecall: () => {},
       onShareDownload: () => {},
       onShareDownloadFolder: () => {},
       onShareDownloadFolderRsp: () => {},
