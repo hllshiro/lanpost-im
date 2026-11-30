@@ -3929,6 +3929,10 @@ export class AppService {
       throw new Error('联系人不在线')
     }
     const ready = service.isReady(peer.ip)
+    if (!ready) {
+      // 文件排队时同样要发起会话，等 onReady 后由 flushQueuedMessages 补发
+      service.ensureSession(peer.ip)
+    }
     const images = paths.filter((path) => isImagePath(basename(path)))
     if (images.length > 0) {
       this.sendPrivateImages(conversation, peer.ip, peer.key, images, sticker, text, {
@@ -4013,8 +4017,12 @@ export class AppService {
       throw new Error('内网通私有文件通道未启动')
     }
     const ready = service.isReady(ip)
-    if (!ready && options.allowOffline !== true) {
-      throw new Error('内网通私有会话未就绪')
+    if (!ready) {
+      if (options.allowOffline !== true) {
+        throw new Error('内网通私有会话未就绪')
+      }
+      // 对方在线但会话还没建立时要主动发起，否则消息会一直排队等不到 onReady
+      service.ensureSession(ip)
     }
     const reuse =
       options.reuseMessageId === undefined

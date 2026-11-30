@@ -167,7 +167,7 @@ async function sendSticker(item: EmotionItem): Promise<void> {
   try {
     const url = emotionUrl(item)
     if (url === '') throw new Error('表情资源不可用')
-    const data = await (await fetch(url)).arrayBuffer()
+    const data = await window.api.files.readAsset(url)
     const name = item.image.split('/').pop() ?? 'sticker.gif'
     await stageAndInsert(
       () => window.api.files.stageBytes(props.conversationId, name, data, true),
@@ -323,7 +323,7 @@ async function pasteRich(parts: RichCopyPart[]): Promise<void> {
       if (item === null) continue
       const url = emotionUrl(item)
       if (url === '') continue
-      const data = await (await fetch(url)).arrayBuffer()
+      const data = await window.api.files.readAsset(url)
       const name = item.image.split('/').pop() ?? 'sticker.gif'
       const list = await window.api.files.stageBytes(props.conversationId, name, data, true)
       const added = list.find((entry) => !seen.has(entry.id))

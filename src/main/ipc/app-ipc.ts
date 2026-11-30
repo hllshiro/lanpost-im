@@ -1,9 +1,12 @@
-import { app, dialog, ipcMain } from 'electron'
+import { app, dialog, ipcMain, net } from 'electron'
 import { getMainWindow, showMainWindow } from '../window'
 import { hideTrayPopup, onPopupLeave, resizeTrayPopup } from '../notify/tray-popup'
 import { IPC } from '../../shared/ipc'
 import type { AppService } from '../app-service'
 import { exportLogs, openLogsDirectory } from '../logs'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join, sep } from 'node:path'
 
 export function registerAppIpc(service: AppService): void {
   ipcMain.handle(IPC.appQuit, () => {
@@ -21,6 +24,20 @@ export function registerAppIpc(service: AppService): void {
   ipcMain.handle(IPC.gatewayReload, () => service.reloadGateway())
   ipcMain.handle(IPC.filePickReceiveDir, () => service.pickReceiveDir())
   ipcMain.handle(IPC.filePastePaths, () => service.clipboardPaths())
+  ipcMain.handle(IPC.fileReadAsset, async (_event, url: string) => {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const response = await net.fetch(url)
+      if (!response.ok) throw new Error(`读取资源失败（HTTP ${response.status}）`)
+      return response.arrayBuffer()
+    }
+    if (parsed.protocol !== 'file:') throw new Error('不支持的资源地址')
+    const path = fileURLToPath(parsed)
+    const root = join(app.getAppPath(), 'out', 'renderer')
+    if (!path.startsWith(root + sep)) throw new Error('资源不在应用目录内')
+    const data = readFileSync(path)
+    return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+  })
   ipcMain.handle(IPC.snapshot, () => service.snapshot())
   ipcMain.handle(IPC.messagesList, (_event, request) => service.listMessages(request))
   ipcMain.handle(IPC.messagesSearch, (_event, request) => service.searchMessages(request))

@@ -91,6 +91,8 @@ export const IPC = {
   fileBatchSend: 'files:batch-send',
   filePickReceiveDir: 'files:pick-receive-dir',
   filePastePaths: 'files:paste-paths',
+  // 读取内置表情等打包资源：渲染进程 fetch(file://) 会被 Chromium 拦截
+  fileReadAsset: 'files:read-asset',
   appQuit: 'app:quit',
   appMinimize: 'app:minimize',
   appOpenLogs: 'app:open-logs',
@@ -392,6 +394,8 @@ export type Api = {
       data: ArrayBuffer,
       sticker?: boolean
     ): Promise<StagedAttachment[]>
+    // 读取内置表情等打包资源，返回原始字节
+    readAsset(url: string): Promise<ArrayBuffer>
     // 拖进来的 File 对象要经它换成磁盘路径
     pathFor(file: File): string
     removeStaged(conversationId: string, id: string): Promise<void>

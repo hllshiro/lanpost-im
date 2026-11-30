@@ -70,6 +70,24 @@ function localId(url: string): string {
   return decodeURIComponent(`${parsed.hostname}${parsed.pathname}`.replace(/^\/+|\/+$/g, ''))
 }
 
+// 自定义协议最后都交给 net.fetch 读本地文件。文件被移动、删除或暂时不可读时
+// net.fetch 会 reject，Chromium 侧只看到 "Failed to fetch"；这里统一兜底成 404。
+function serveLocalImage(label: string, path: string | null): Response | Promise<Response> {
+  if (path === null) {
+    logStartup(`${label}: 找不到资源`)
+    return new Response('not found', { status: 404 })
+  }
+  try {
+    return net.fetch(pathToFileURL(path).toString()).catch((error: unknown) => {
+      logStartup(`${label}: 读取失败 ${path} ${errorMessage(error)}`)
+      return new Response('not found', { status: 404 })
+    })
+  } catch (error) {
+    logStartup(`${label}: 读取失败 ${path} ${errorMessage(error)}`)
+    return new Response('not found', { status: 404 })
+  }
+}
+
 // 远程桌面、虚拟机与部分安全策略下 GPU 进程会启动失败并导致 Chromium 退出。
 app.disableHardwareAcceleration()
 app.commandLine.appendSwitch('disable-gpu-sandbox')
@@ -245,44 +263,34 @@ if (!gotLock) {
 
       protocol.handle('lanpost-file', (request) => {
         const id = localId(request.url)
-        const path = id === '' ? null : (service?.filePath(id) ?? null)
-        if (path === null) {
-          logStartup(`lanpost-file: 找不到文件任务 ${id}`)
-          return new Response('not found', { status: 404 })
-        }
-        return net.fetch(pathToFileURL(path).toString())
+        return serveLocalImage('lanpost-file', id === '' ? null : (service?.filePath(id) ?? null))
       })
 
       // 待发区里的图片还没发出去，直接从暂存文件读
       protocol.handle('lanpost-staged', (request) => {
         const id = localId(request.url)
-        const path = id === '' ? null : (service?.stagedImagePath(id) ?? null)
-        if (path === null) {
-          logStartup(`lanpost-staged: 找不到待发图片 ${id}`)
-          return new Response('not found', { status: 404 })
-        }
-        return net.fetch(pathToFileURL(path).toString())
+        return serveLocalImage(
+          'lanpost-staged',
+          id === '' ? null : (service?.stagedImagePath(id) ?? null)
+        )
       })
 
       // 收藏的表情
       protocol.handle('lanpost-emotion', (request) => {
         const id = localId(request.url)
-        const path = id === '' ? null : (service?.emotionPath(id) ?? null)
-        if (path === null) {
-          logStartup(`lanpost-emotion: 找不到收藏表情 ${id}`)
-          return new Response('not found', { status: 404 })
-        }
-        return net.fetch(pathToFileURL(path).toString())
+        return serveLocalImage(
+          'lanpost-emotion',
+          id === '' ? null : (service?.emotionPath(id) ?? null)
+        )
       })
 
       // 本机与对端头像：按 md5 取缓存文件
       protocol.handle('lanpost-avatar', (request) => {
         const md5 = localId(request.url)
-        const path = md5 === '' ? null : (service?.avatarPath(md5) ?? null)
-        if (path === null) {
-          return new Response('not found', { status: 404 })
-        }
-        return net.fetch(pathToFileURL(path).toString())
+        return serveLocalImage(
+          'lanpost-avatar',
+          md5 === '' ? null : (service?.avatarPath(md5) ?? null)
+        )
       })
 
       const startHidden = settings.get().general.startMinimized

@@ -113,6 +113,7 @@ const api: Api = {
       ipcRenderer.invoke(IPC.fileStagePaths, conversationId, paths, sticker === true),
     stageBytes: (conversationId, name, data, sticker) =>
       ipcRenderer.invoke(IPC.fileStageBytes, conversationId, name, data, sticker === true),
+    readAsset: (url) => ipcRenderer.invoke(IPC.fileReadAsset, url),
     pathFor: (file) => webUtils.getPathForFile(file),
     removeStaged: (conversationId, id) =>
       ipcRenderer.invoke(IPC.fileStagedRemove, conversationId, id),
