@@ -15,6 +15,7 @@ Electron 44 + Vue 3 + TypeScript 的局域网即时通信客户端。单应用�
 - 验证顺序：`pnpm lint` → `pnpm typecheck` → `pnpm test`。CI 执行的是 typecheck → test → build。
 - 单测：`pnpm exec vitest run src/main/protocol/private/service.test.ts`；按名称过滤加 `-t "..."`。
 - 构建：`pnpm build` 会先跑 typecheck，输出到 `out/`；打包 `pnpm build:win` / `pnpm build:linux` 输出到 `dist/`。
+- 打包需要启动子进程：在受限沙箱（workspace-write）里 `pnpm build:win` 会报 `spawn EPERM`。直接申请完整权限（danger-full-access）执行，不要先失败一次再重试；`pnpm build` 本身在普通沙箱下可正常跑。
 - 不要直接跑 `tsc -p tsconfig.web.json`；用 `pnpm typecheck:web`，脚本里的 `--composite false` 是必需的（`src/shared` 不在 web 的 include 内）。
 
 ## 结构
