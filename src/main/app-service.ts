@@ -84,7 +84,7 @@ import { reconcileDirectConversations } from './store/peer-conversations'
 import { PrivateFolderTransfer, type OutgoingFolder } from './files/folder-transfer'
 import { scanFolder } from './files/folder-info'
 import { PrivateFileTransfer } from './files/private-transfer'
-import { StagedStore, type StagedSource } from './files/staged'
+import { StagedStore, type StagedFile, type StagedSource } from './files/staged'
 import { sanitizeFileName, uniqueName } from './files/names'
 import { receiveFolder } from './files/layout'
 import { NotificationManager } from './notify/manager'
@@ -3087,12 +3087,29 @@ export class AppService {
       const ready =
         peer.online && this.privateService !== null && this.privateService.isReady(peer.ip)
       if (!ready) {
-        // 对方不在线时文字照常排队，图片只能等对方上线后再发
-        if (hasImage) throw new Error('对方不在线，图片需要等对方上线后再发送')
+        // 纯文字照常排队；带图片时整条消息按图片消息排队，等会话就绪后补发
         const text = parts
           .filter((part) => part.kind === 'text')
           .map((part) => part.text)
           .join('')
+        if (hasImage) {
+          const staged = parts
+            .filter((part) => part.kind === 'image')
+            .map((part) => this.staged.file(part.stagedId))
+            .filter((item): item is StagedFile => item !== undefined && existsSync(item.path))
+          if (staged.length > 0) {
+            this.sendPrivateImages(
+              conversation,
+              peer.ip,
+              peer.key,
+              staged.map((item) => item.path),
+              staged.every((item) => item.sticker === true),
+              text,
+              { allowOffline: true }
+            )
+            return
+          }
+        }
         if (text.trim() !== '') this.sendText({ conversationId, text })
         return
       }
