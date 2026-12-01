@@ -361,6 +361,19 @@ export class PrivateSession {
     return true
   }
 
+  // 手动刷新联系人时主动探活：立刻发一条心跳，靠 ENet ACK 更新最后入站时间
+  probe(): boolean {
+    if (this.currentState !== 'ready' || this.reliable === null) return false
+    this.lastHeartbeatAt = this.now()
+    this.sendFrame(CMD_HEARTBEAT, heartbeatXml())
+    return true
+  }
+
+  // 最后一次收到对端任何数据报的时间，用于判断会话是否还活着
+  lastInbound(): number {
+    return this.lastInboundAt
+  }
+
   sendRecall(msgId: number, targetId: string, originalJson = ''): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
     const seqs = this.reliable.send(

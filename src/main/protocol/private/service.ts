@@ -710,6 +710,16 @@ export class PrivateService {
     return this.sessions.get(ip)?.state === 'ready'
   }
 
+  // 手动刷新时主动探活：给已就绪会话发心跳，返回是否真的发出
+  probe(ip: string): boolean {
+    return this.sessions.get(ip)?.probe() ?? false
+  }
+
+  // 最后一次收到该对端任何数据报的时间；0 表示没有会话
+  lastInboundAt(ip: string): number {
+    return this.sessions.get(ip)?.lastInbound() ?? 0
+  }
+
   updateProfile(profile: PrivateProfile): void {
     this.profile = profile
   }

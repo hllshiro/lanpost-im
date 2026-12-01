@@ -357,6 +357,10 @@ export const useAppStore = defineStore('app', () => {
       // 主进程会广播联系人并推送 peers/会话事件，直接以事件为准；
       // 再拉一次快照会和这些事件竞争，可能把刚上线的人短暂覆盖成离线
       await window.api.peers.refresh()
+      // 主进程用 8 秒同步窗口结算在线状态，动画与之对齐，不要点击后立刻恢复
+      await new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 8000)
+      })
     } catch (reason) {
       reportError(reason)
     } finally {

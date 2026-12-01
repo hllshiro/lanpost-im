@@ -180,6 +180,8 @@ const PRIVATE_SEND_SWEEP_MS = 1000
 const RECALL_WINDOW_MS = 2 * 60 * 1000
 // 对端在线后等 2 秒再发图片卡片，避开刚上线就断开的抖动；离线队列补发不等待
 const IMAGE_CARD_DEBOUNCE_MS = 2_000
+// 手动刷新联系人的同步窗口：这段时间内靠通告与探活回包判定谁真正在线
+const PRESENCE_SYNC_MS = 8_000
 const execFileAsync = promisify(execFile)
 
 function payloadIdOf(meta: string): string {
@@ -331,6 +333,8 @@ export class AppService {
   private lastPeersDebugAt = 0
   private discoveryTtlMs = 90_000
   private presenceTimer: ReturnType<typeof setInterval> | null = null
+  // 手动刷新的在线状态同步窗口
+  private presenceSyncTimer: ReturnType<typeof setTimeout> | null = null
   private privateFiles: PrivateFileTransfer | null = null
   private readonly privateFileTasks = new Map<
     number,
@@ -1852,6 +1856,10 @@ export class AppService {
       clearInterval(this.presenceTimer)
       this.presenceTimer = null
     }
+    if (this.presenceSyncTimer !== null) {
+      clearTimeout(this.presenceSyncTimer)
+      this.presenceSyncTimer = null
+    }
     if (this.macSyncTimer !== null) {
       clearTimeout(this.macSyncTimer)
       this.macSyncTimer = null
@@ -2605,12 +2613,52 @@ export class AppService {
       peers: this.repos.peers.list().map((peer) => ({ key: peer.key, ip: peer.ip }))
     })
     const service = this.privateService
-    service?.refresh(
-      this.repos.peers.list().map((peer) => ({ ip: peer.ip, port: service.peerPort(peer.ip) }))
-    )
+    const peers = this.repos.peers.list()
+    service?.refresh(peers.map((peer) => ({ ip: peer.ip, port: service.peerPort(peer.ip) })))
+    // 已就绪会话再主动探活一次，刷新窗口内没有回包的按离线处理
+    for (const peer of peers) {
+      if (peer.ip !== '') service?.probe(peer.ip)
+    }
+    this.startPresenceSync()
     this.reconcileConversations()
     this.syncPeerMacs()
     this.scheduleMacSync(2000)
+    this.handlePeers(this.registry.getPeers())
+  }
+
+  // 刷新后 8 秒内持续收集通告与探活回包；窗口结束再统一结算在线状态
+  private startPresenceSync(): void {
+    if (this.presenceSyncTimer !== null) clearTimeout(this.presenceSyncTimer)
+    const startedAt = Date.now()
+    this.presenceSyncTimer = setTimeout(() => {
+      this.presenceSyncTimer = null
+      this.finishPresenceSync(startedAt)
+    }, PRESENCE_SYNC_MS)
+    this.presenceSyncTimer.unref()
+  }
+
+  // 只有刷新窗口内有通告或有任何入站回包的联系人才算在线；陈旧会话顺手重建
+  private finishPresenceSync(startedAt: number): void {
+    const service = this.privateService
+    if (service === null) return
+    let changed = false
+    for (const peer of this.repos.peers.list()) {
+      const ip = peer.ip
+      if (ip === '') continue
+      const responded = service.lastInboundAt(ip) >= startedAt
+      const discovered = (this.discoveredAt.get(ip) ?? 0) >= startedAt
+      if (service.isReady(ip) && !responded) {
+        // 会话状态还挂着，但刷新窗口内一个回包都没有：按陈旧会话重建
+        service.dropPeer(ip, false)
+        service.ensureSession(ip)
+        debugLog('presence', '刷新重建陈旧会话', { ip })
+      }
+      if (!responded && !discovered) {
+        if (peer.online) changed = true
+        this.registry.markPrivatePeerOffline(ip)
+      }
+    }
+    if (changed) logStartup('刷新联系人：同步窗口内未响应的联系人已标记离线')
     this.handlePeers(this.registry.getPeers())
   }
 
