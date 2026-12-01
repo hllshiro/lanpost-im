@@ -178,6 +178,8 @@ const PRIVATE_SEND_TIMEOUT_MS = 30_000
 const PRIVATE_SEND_SWEEP_MS = 1000
 // 内网通与微信一样，超过两分钟不能撤回
 const RECALL_WINDOW_MS = 2 * 60 * 1000
+// 对端在线后等 2 秒再发图片卡片，避开刚上线就断开的抖动；离线队列补发不等待
+const IMAGE_CARD_DEBOUNCE_MS = 2_000
 const execFileAsync = promisify(execFile)
 
 function payloadIdOf(meta: string): string {
@@ -340,6 +342,12 @@ export class AppService {
   // 只发了卡片的图片：等对端发 1019 来要，再用窗口通道推过去
   // 图片卡片：文件号 → 还没来要这张图的对端（群发时会有多个）
   private readonly privateImagePushes = new Map<number, Array<{ ip: string; taskId: string }>>()
+  // 等在线防抖后再发卡片的图片消息：消息 id → 对端 ip
+  private readonly pendingImageCards = new Map<number, string>()
+  // 对端最近一次握手就绪的时间，用于上线后的 2 秒防抖
+  private readonly imageCardReadyAt = new Map<string, number>()
+  // 按对端合并的图片卡片发送定时器
+  private readonly imageCardTimers = new Map<string, ReturnType<typeof setTimeout>>()
   // 文件夹通道的研究探针：只记录收到的帧结构
   private privateFolders: PrivateFolderTransfer | null = null
   private readonly folderOutgoing = new Map<string, OutgoingFolder>()
@@ -1852,6 +1860,10 @@ export class AppService {
       clearTimeout(this.peersFlushTimer)
       this.peersFlushTimer = null
     }
+    for (const timer of this.imageCardTimers.values()) clearTimeout(timer)
+    this.imageCardTimers.clear()
+    this.pendingImageCards.clear()
+    this.imageCardReadyAt.clear()
     this.notifications.stop()
     const privateService = this.privateService
     this.privateService = null
@@ -4093,6 +4105,9 @@ export class AppService {
       nwtPayloadId: payloadId,
       ...(sticker ? { sticker: true } : {})
     })
+    // 刚上线 2 秒内先不发卡片，等会话稳定；其它情况在线立即发，离线排队
+    const readyAt = this.imageCardReadyAt.get(ip) ?? 0
+    const debounce = ready && Date.now() - readyAt < IMAGE_CARD_DEBOUNCE_MS
     const status: 'sent' | 'queued' = ready ? 'sent' : 'queued'
     let message: MessageInfo
     if (reuse === null) {
@@ -4108,7 +4123,7 @@ export class AppService {
       this.repos.messages.setMeta(reuse.id, meta)
       message = this.repos.messages.getMessage(reuse.id) ?? reuse
     }
-    this.repos.messages.setStatus(message.id, status)
+    this.repos.messages.setStatus(message.id, debounce ? 'sending' : status)
     // 先把文件任务交给渲染进程，气泡第一次渲染时就能拿到图片地址
     for (const task of tasks) {
       task.messageId = message.id
@@ -4118,7 +4133,12 @@ export class AppService {
     }
     this.repos.conversations.touch(conversation.id, message.createdAt, 0)
     if (ready) {
-      service.sendImageCard(ip, message.id, values, text, payloadId)
+      if (debounce) {
+        this.pendingImageCards.set(message.id, ip)
+        this.scheduleImageCardFlush(ip, readyAt)
+      } else {
+        service.sendImageCard(ip, message.id, values, text, payloadId)
+      }
     }
     const updated = this.repos.messages.getMessage(message.id) ?? message
     this.emit({ type: 'message', message: updated })
@@ -5448,6 +5468,7 @@ export class AppService {
     if (validUserId !== '') {
       this.registry.assignUserId(ip, validUserId)
     }
+    this.imageCardReadyAt.set(ip, Date.now())
     this.flushQueuedMessages(ip)
     const readyId = validUserId || this.registry.peerKeyForIp(ip)
     if (readyId !== null && readyId !== '') {
@@ -5463,6 +5484,8 @@ export class AppService {
     const peerKey = this.registry.peerKeyForIp(ip)
     if (peerKey === null) return
     const conversationId = directConversationId(peerKey)
+    // 在线防抖窗口内排着的图片卡片，上线补发不再等待
+    this.flushPendingImageCards(ip)
     const queued = this.repos.messages.queued(conversationId)
     for (const message of queued) {
       let meta: Record<string, unknown>
@@ -5497,6 +5520,54 @@ export class AppService {
     }
     if (queued.length > 0) {
       logStartup(`补发离线消息 ${queued.length} 条 → ${ip}`)
+    }
+  }
+
+  // 在线图片先等 2 秒防抖再发卡片；窗口内对端掉线就留到下次上线补发
+  private scheduleImageCardFlush(ip: string, readyAt: number): void {
+    const existing = this.imageCardTimers.get(ip)
+    if (existing !== undefined) clearTimeout(existing)
+    const delay = Math.max(0, readyAt + IMAGE_CARD_DEBOUNCE_MS - Date.now())
+    const timer = setTimeout(() => {
+      this.imageCardTimers.delete(ip)
+      if (this.privateService?.isReady(ip) !== true) {
+        // 防抖窗口内对端掉线：退回等待对方上线，卡片留到下次就绪补发
+        for (const [messageId, targetIp] of this.pendingImageCards) {
+          if (targetIp !== ip) continue
+          this.repos.messages.setStatus(messageId, 'queued')
+          const message = this.repos.messages.getMessage(messageId)
+          if (message !== null) this.emit({ type: 'message', message })
+        }
+        return
+      }
+      this.flushPendingImageCards(ip)
+    }, delay)
+    timer.unref()
+    this.imageCardTimers.set(ip, timer)
+  }
+
+  // 把该对端等防抖的图片卡片一次性补发出去
+  private flushPendingImageCards(ip: string): void {
+    const timer = this.imageCardTimers.get(ip)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.imageCardTimers.delete(ip)
+    }
+    for (const [messageId, targetIp] of [...this.pendingImageCards]) {
+      if (targetIp !== ip) continue
+      this.pendingImageCards.delete(messageId)
+      const message = this.repos.messages.getMessage(messageId)
+      if (message === null) continue
+      let meta: Record<string, unknown>
+      try {
+        meta = JSON.parse(message.meta) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      const segments = Array.isArray(meta.segments)
+        ? (meta.segments as Array<{ kind?: string; value?: string; text?: string }>)
+        : []
+      this.flushQueuedImage(message, ip, meta, segments)
     }
   }
 
