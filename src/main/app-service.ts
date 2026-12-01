@@ -3390,12 +3390,15 @@ export class AppService {
     }
     incoming.accepted = true
     this.updatePrivateFileTask(incoming.fileTaskId, 'transferring', 0, '')
+    const peerTaskId = Number.parseInt(incoming.taskId, 10)
     transfer.registerIncoming({
       fileId: incoming.fileId,
       name: incoming.name,
       size: incoming.size,
       savePath: incoming.savePath,
-      saveDir: incoming.saveDir
+      saveDir: incoming.saveDir,
+      // 内网通反向推送的窗口帧里是对端任务号，用它把连接对到正确的任务
+      peerTaskId: Number.isFinite(peerTaskId) && peerTaskId > 0 ? peerTaskId : undefined
     })
     const service = this.privateService
     // 先请对端反过来连（真实客户端在直连不通时就是这个走法），2 秒没有进展再直连兜底
@@ -3430,12 +3433,14 @@ export class AppService {
       this.updatePrivateFileTask(incoming.fileTaskId, 'failed', 0, '对端没有公布文件通道端口')
       return
     }
+    const peerTaskNumber = Number.parseInt(incoming.taskId, 10)
     transfer.registerIncoming({
       fileId: incoming.fileId,
       name: incoming.name,
       size: incoming.size,
       savePath: incoming.savePath,
-      saveDir: incoming.saveDir
+      saveDir: incoming.saveDir,
+      peerTaskId: Number.isFinite(peerTaskNumber) && peerTaskNumber > 0 ? peerTaskNumber : undefined
     })
     void transfer
       .receive(incoming.ip, peerPort, incoming.fileId, incoming.peerUserId)

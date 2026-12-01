@@ -51,6 +51,8 @@ export interface IncomingPrivateFile {
   size: number
   savePath: string
   saveDir: string
+  // 真实内网通反向推送时，窗口帧里的推送号是对方任务号；用来把连接对到正确的接收任务
+  peerTaskId?: number
 }
 
 export interface PrivateTransferOptions {
@@ -156,6 +158,8 @@ export class PrivateFileTransfer {
   private readonly extraServers = new Map<number, Server>()
   private readonly outgoing = new Map<number, OutgoingPrivateFile>()
   private readonly incoming = new Map<number, IncomingPrivateFile>()
+  // 已经由反向推送占用、正在接收的任务，避免多条连接重复绑定同一个任务
+  private readonly boundIncoming = new Set<number>()
   private readonly active = new Set<Socket>()
   // 传输连接所属文件号：停止某个文件时只断开它自己的连接
   private readonly socketFiles = new Map<Socket, number>()
@@ -238,12 +242,14 @@ export class PrivateFileTransfer {
   forget(fileId: number): void {
     this.outgoing.delete(fileId)
     this.incoming.delete(fileId)
+    this.boundIncoming.delete(fileId)
   }
 
   // 主动停止：断开这个文件的连接；接收方随后清理半成品文件
   cancel(fileId: number): void {
     this.outgoing.delete(fileId)
     this.incoming.delete(fileId)
+    this.boundIncoming.delete(fileId)
     this.canceled.add(fileId)
     for (const [socket, id] of this.socketFiles) {
       if (id !== fileId) continue
@@ -405,6 +411,7 @@ export class PrivateFileTransfer {
       this.active.delete(socket)
       this.socketFiles.delete(socket)
       this.canceled.delete(fileId)
+      this.boundIncoming.delete(fileId)
     }
   }
 
@@ -505,11 +512,10 @@ export class PrivateFileTransfer {
       // 反向接收：对端是发送方，本端是接收方，按接收流程发 HELLO 并收数据。
       // 窗口帧在偏移 44 写着这一路要推的文件号，必须按它找任务，不能随便取一个待接收任务
       const pushedId = first.body.length >= 48 ? first.body.readUInt32BE(44) : 0
-      const task = this.incoming.get(pushedId) ?? this.pendingIncoming()
+      const task = this.resolveIncoming(pushedId)
       if (task === undefined) {
         throw new Error('私有文件通道收到窗口消息但没有待接收任务')
       }
-      this.log(`收到反向图片推送 ${pushedId}，按任务 ${task.fileId} 接收`)
       await this.receiveOver(socket, channel, task, task.fileId, '', false)
       return
     }
@@ -691,12 +697,27 @@ export class PrivateFileTransfer {
     }
   }
 
-  private pendingIncoming(): IncomingPrivateFile | undefined {
-    let latest: IncomingPrivateFile | undefined
-    for (const task of this.incoming.values()) {
-      latest = task
+  // 反向推送的窗口帧里带的是对方任务号：先按文件号，再按对方任务号精确匹配，
+  // 都对不上时按待接收顺序取一个没被占用的任务（内网通不一定公布任务号）
+  private resolveIncoming(pushedId: number): IncomingPrivateFile | undefined {
+    const direct = this.incoming.get(pushedId)
+    if (direct !== undefined) {
+      this.log(`收到反向图片推送 ${pushedId}，按文件号匹配任务 ${direct.fileId}`)
+      return direct
     }
-    return latest
+    for (const task of this.incoming.values()) {
+      if (task.peerTaskId === pushedId) {
+        this.log(`收到反向图片推送 ${pushedId}，按对端任务号匹配任务 ${task.fileId}`)
+        return task
+      }
+    }
+    for (const task of this.incoming.values()) {
+      if (this.boundIncoming.has(task.fileId)) continue
+      this.boundIncoming.add(task.fileId)
+      this.log(`收到反向图片推送 ${pushedId}，无对应任务号，按顺序匹配任务 ${task.fileId}`)
+      return task
+    }
+    return undefined
   }
 
   private async streamFile(socket: Socket, task: OutgoingPrivateFile): Promise<void> {
