@@ -349,8 +349,12 @@ export class PrivateFileTransfer {
           )
         )
       }
+      // 单文件续传尚未实现，PATH 里的续传偏移固定写 0
       socket.write(
-        encodeFileFrame(FILE_FRAME_PATH, buildPath({ dir: task.saveDir, fileId, name: task.name }))
+        encodeFileFrame(
+          FILE_FRAME_PATH,
+          buildPath({ dir: task.saveDir, fileId, name: task.name, offset: 0 })
+        )
       )
       // 空文件没有数据帧，发完路径就算收完，否则会一直等数据
       if (task.size === 0) {

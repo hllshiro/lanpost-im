@@ -30,8 +30,11 @@ const ACK_SIZE_OFFSET = 48
 const ACK_TIME_OFFSET = 56
 
 const PATH_DIR_OFFSET = 0
-// 目录占 20 个 UTF-16 字符（40 字节），随后才是 64 位文件号
+// 真实客户端 PATH 打包函数（cmd=3）在正文 40 写 u64 文件号，
+// 所以目录只能占 0–39，即 20 个 UTF-16 字符
 const PATH_DIR_CHARS = 20
+// 接收方当前已收偏移；本实现尚未做单文件续传，发送时固定 0
+const PATH_OFFSET_OFFSET = 48
 const PATH_NAME_OFFSET = 56
 const PATH_NAME_CHARS = 20
 
@@ -63,6 +66,8 @@ export interface AckBody {
 export interface PathBody {
   dir: string
   fileId: number
+  // 接收方的续传偏移；当前实现不续传，发送时固定写 0
+  offset: number
   name: string
 }
 
@@ -136,6 +141,9 @@ export function buildHello(input: {
   xml: string
 }): Buffer {
   const body = Buffer.alloc(FILE_HELLO_BODY_SIZE)
+  // selfId 是 12 个 ASCII 十六进制字符，占 17–40；第 40 字节是第 12 个字符的
+  // 高字节（ASCII 为 0），和文件号的最高字节重叠。先写 selfId 再写文件号，
+  // 保证文件号优先；非 ASCII 的 ID 会破坏这处共享字节，不在协议约定内。
   writeString(body, HELLO_SELF_ID_OFFSET, 12, input.selfId)
   writeU64(body, HELLO_FILE_ID_OFFSET, input.fileId)
   writeString(body, HELLO_PEER_ID_OFFSET, 15, input.peerId)
@@ -168,10 +176,16 @@ export function parseAck(body: Buffer): AckBody {
   }
 }
 
-export function buildPath(input: { dir: string; fileId: number; name: string }): Buffer {
+export function buildPath(input: {
+  dir: string
+  fileId: number
+  name: string
+  offset?: number
+}): Buffer {
   const body = Buffer.alloc(FILE_CONTROL_BODY_SIZE)
   writeString(body, PATH_DIR_OFFSET, PATH_DIR_CHARS, input.dir)
   writeU64(body, CONTROL_FILE_ID_OFFSET, input.fileId)
+  writeU64(body, PATH_OFFSET_OFFSET, input.offset ?? 0)
   writeString(body, PATH_NAME_OFFSET, PATH_NAME_CHARS, input.name)
   return body
 }
@@ -180,6 +194,7 @@ export function parsePath(body: Buffer): PathBody {
   return {
     dir: readString(body, PATH_DIR_OFFSET, PATH_DIR_CHARS),
     fileId: readU64(body, CONTROL_FILE_ID_OFFSET),
+    offset: readU64(body, PATH_OFFSET_OFFSET),
     name: readString(body, PATH_NAME_OFFSET, PATH_NAME_CHARS)
   }
 }
@@ -209,7 +224,7 @@ export function parseDataHeader(body: Buffer): DataHeader {
 }
 
 // 反向推送图片时发送方先发的一条窗口消息：正文是 UTF-16 的 retrieve JSON，
-// 文件号以大端写在偏移 44（会覆盖掉那段 JSON 里的几个字符，真实客户端也这样）
+// 文件号以大端 u64 写在偏移 40（会覆盖掉那段 JSON 里的几个字符，真实客户端也这样）
 export function buildWindow(input: { fileId: number; value: string }): Buffer {
   const body = Buffer.alloc(FILE_WINDOW_BODY_SIZE)
   const head = 'app" : "shiyeline",\n '

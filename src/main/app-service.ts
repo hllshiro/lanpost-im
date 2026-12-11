@@ -5995,7 +5995,8 @@ export class AppService {
       ...task,
       state: 'transferring',
       received: advanced,
-      size: Math.max(task.size, advanced),
+      // 已知大小由 monotonicProgress 封顶；图片的 size 初始为 0，用已收进度补上
+      size: task.size > 0 ? task.size : advanced,
       updatedAt: Date.now()
     }
     this.repos.files.upsert(next)
@@ -6010,14 +6011,14 @@ export class AppService {
           entry.ip,
           entry.taskId,
           next.size,
-          Math.min(advanced, next.size),
+          advanced,
           transferSpeedText(advanced, next.size, now - started)
         )
         debugLog('file', '回报接收进度', {
           taskId: entry.taskId,
           ip: entry.ip,
           total: next.size,
-          received: Math.min(advanced, next.size)
+          received: advanced
         })
       }
     }
