@@ -19,22 +19,25 @@ export const FILE_CONTROL_BODY_SIZE = 96
 export const FILE_DATA_HEADER_SIZE = 88
 
 const HELLO_SELF_ID_OFFSET = 17
-const HELLO_FILE_ID_OFFSET = 44
+// 文件号、大小、偏移都是 64 位大端；早先按 32 位实现只填了低 4 字节，
+// 超过 4 GB 会回绕，这里是 >4 GB 修复的关键
+const HELLO_FILE_ID_OFFSET = 40
 const HELLO_PEER_ID_OFFSET = 51
 const HELLO_XML_OFFSET = 81
 
-const CONTROL_FILE_ID_OFFSET = 44
-const ACK_SIZE_OFFSET = 52
-const ACK_TIME_OFFSET = 60
+const CONTROL_FILE_ID_OFFSET = 40
+const ACK_SIZE_OFFSET = 48
+const ACK_TIME_OFFSET = 56
 
 const PATH_DIR_OFFSET = 0
-const PATH_DIR_CHARS = 22
+// 目录占 20 个 UTF-16 字符（40 字节），随后才是 64 位文件号
+const PATH_DIR_CHARS = 20
 const PATH_NAME_OFFSET = 56
 const PATH_NAME_CHARS = 20
 
-const DATA_FILE_ID_OFFSET = 44
-const DATA_SIZE_OFFSET = 52
-const DATA_OFFSET_OFFSET = 60
+const DATA_FILE_ID_OFFSET = 40
+const DATA_SIZE_OFFSET = 48
+const DATA_OFFSET_OFFSET = 56
 const DATA_CHUNK_OFFSET = 64
 
 const MAX_FRAME_BYTES = 64 * 1024 * 1024
@@ -116,6 +119,16 @@ function readString(body: Buffer, offset: number, maxChars: number): string {
   return text
 }
 
+// 内网通的文件号、大小和偏移在 64 位字段里，按大端存放
+function writeU64(body: Buffer, offset: number, value: number): void {
+  const safe = Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0
+  body.writeBigUInt64BE(BigInt(safe), offset)
+}
+
+function readU64(body: Buffer, offset: number): number {
+  return Number(body.readBigUInt64BE(offset))
+}
+
 export function buildHello(input: {
   selfId: string
   peerId: string
@@ -124,7 +137,7 @@ export function buildHello(input: {
 }): Buffer {
   const body = Buffer.alloc(FILE_HELLO_BODY_SIZE)
   writeString(body, HELLO_SELF_ID_OFFSET, 12, input.selfId)
-  body.writeUInt32BE(input.fileId % 0x100000000, HELLO_FILE_ID_OFFSET)
+  writeU64(body, HELLO_FILE_ID_OFFSET, input.fileId)
   writeString(body, HELLO_PEER_ID_OFFSET, 15, input.peerId)
   writeString(body, HELLO_XML_OFFSET, 203, input.xml)
   return body
@@ -134,31 +147,31 @@ export function parseHello(body: Buffer): HelloBody {
   return {
     selfId: readString(body, HELLO_SELF_ID_OFFSET, 12),
     peerId: readString(body, HELLO_PEER_ID_OFFSET, 15),
-    fileId: body.readUInt32BE(HELLO_FILE_ID_OFFSET),
+    fileId: readU64(body, HELLO_FILE_ID_OFFSET),
     xml: readString(body, HELLO_XML_OFFSET, 203)
   }
 }
 
 export function buildAck(input: { fileId: number; size: number; time: number }): Buffer {
   const body = Buffer.alloc(FILE_CONTROL_BODY_SIZE)
-  body.writeUInt32BE(input.fileId % 0x100000000, CONTROL_FILE_ID_OFFSET)
-  body.writeUInt32BE(input.size % 0x100000000, ACK_SIZE_OFFSET)
-  body.writeUInt32BE(input.time % 0x100000000, ACK_TIME_OFFSET)
+  writeU64(body, CONTROL_FILE_ID_OFFSET, input.fileId)
+  writeU64(body, ACK_SIZE_OFFSET, input.size)
+  writeU64(body, ACK_TIME_OFFSET, input.time)
   return body
 }
 
 export function parseAck(body: Buffer): AckBody {
   return {
-    fileId: body.readUInt32BE(CONTROL_FILE_ID_OFFSET),
-    size: body.readUInt32BE(ACK_SIZE_OFFSET),
-    time: body.readUInt32BE(ACK_TIME_OFFSET)
+    fileId: readU64(body, CONTROL_FILE_ID_OFFSET),
+    size: readU64(body, ACK_SIZE_OFFSET),
+    time: readU64(body, ACK_TIME_OFFSET)
   }
 }
 
 export function buildPath(input: { dir: string; fileId: number; name: string }): Buffer {
   const body = Buffer.alloc(FILE_CONTROL_BODY_SIZE)
   writeString(body, PATH_DIR_OFFSET, PATH_DIR_CHARS, input.dir)
-  body.writeUInt32BE(input.fileId % 0x100000000, CONTROL_FILE_ID_OFFSET)
+  writeU64(body, CONTROL_FILE_ID_OFFSET, input.fileId)
   writeString(body, PATH_NAME_OFFSET, PATH_NAME_CHARS, input.name)
   return body
 }
@@ -166,7 +179,7 @@ export function buildPath(input: { dir: string; fileId: number; name: string }):
 export function parsePath(body: Buffer): PathBody {
   return {
     dir: readString(body, PATH_DIR_OFFSET, PATH_DIR_CHARS),
-    fileId: body.readUInt32BE(CONTROL_FILE_ID_OFFSET),
+    fileId: readU64(body, CONTROL_FILE_ID_OFFSET),
     name: readString(body, PATH_NAME_OFFSET, PATH_NAME_CHARS)
   }
 }
@@ -178,9 +191,9 @@ export function buildData(input: {
   chunk: Buffer
 }): Buffer {
   const body = Buffer.alloc(FILE_DATA_HEADER_SIZE + input.chunk.length)
-  body.writeUInt32BE(input.fileId % 0x100000000, DATA_FILE_ID_OFFSET)
-  body.writeUInt32BE(input.size % 0x100000000, DATA_SIZE_OFFSET)
-  body.writeUInt32BE(input.offset % 0x100000000, DATA_OFFSET_OFFSET)
+  writeU64(body, DATA_FILE_ID_OFFSET, input.fileId)
+  writeU64(body, DATA_SIZE_OFFSET, input.size)
+  writeU64(body, DATA_OFFSET_OFFSET, input.offset)
   body.writeUInt32BE(input.chunk.length, DATA_CHUNK_OFFSET)
   input.chunk.copy(body, FILE_DATA_HEADER_SIZE)
   return body
@@ -188,9 +201,9 @@ export function buildData(input: {
 
 export function parseDataHeader(body: Buffer): DataHeader {
   return {
-    fileId: body.readUInt32BE(DATA_FILE_ID_OFFSET),
-    size: body.readUInt32BE(DATA_SIZE_OFFSET),
-    offset: body.readUInt32BE(DATA_OFFSET_OFFSET),
+    fileId: readU64(body, DATA_FILE_ID_OFFSET),
+    size: readU64(body, DATA_SIZE_OFFSET),
+    offset: readU64(body, DATA_OFFSET_OFFSET),
     chunkSize: body.readUInt32BE(DATA_CHUNK_OFFSET)
   }
 }
@@ -201,7 +214,8 @@ export function buildWindow(input: { fileId: number; value: string }): Buffer {
   const body = Buffer.alloc(FILE_WINDOW_BODY_SIZE)
   const head = 'app" : "shiyeline",\n '
   body.write(head, 0, 'utf16le')
-  body.writeUInt32BE(input.fileId % 0x100000000, 44)
+  // 与真实客户端一致：文件号占窗口帧正文偏移 40 的 64 位字段，压在 JSON 头部
+  writeU64(body, 40, input.fileId)
   const rest = [
     'dt" : [',
     '      {',

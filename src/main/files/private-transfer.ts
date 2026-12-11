@@ -510,8 +510,9 @@ export class PrivateFileTransfer {
     const first = await this.requireFrame(channel)
     if (first.type === FILE_FRAME_WINDOW) {
       // 反向接收：对端是发送方，本端是接收方，按接收流程发 HELLO 并收数据。
-      // 窗口帧在偏移 44 写着这一路要推的文件号，必须按它找任务，不能随便取一个待接收任务
-      const pushedId = first.body.length >= 48 ? first.body.readUInt32BE(44) : 0
+      // 窗口帧正文偏移 40 是这一路要推的文件号（64 位），必须按它找任务，
+      // 不能随便取一个待接收任务
+      const pushedId = first.body.length >= 48 ? Number(first.body.readBigUInt64BE(40)) : 0
       const task = this.resolveIncoming(pushedId)
       if (task === undefined) {
         throw new Error('私有文件通道收到窗口消息但没有待接收任务')
@@ -581,7 +582,7 @@ export class PrivateFileTransfer {
     const channel = new FrameChannel(socket)
     try {
       const body = Buffer.alloc(FILE_HELLO_BODY_SIZE)
-      body.writeUInt32BE(0, 44)
+      body.writeBigUInt64BE(0n, 40)
       body.write(input.md5, 148, 'utf16le')
       socket.write(encodeFileFrame(FILE_FRAME_HELLO, body))
       const ack = await this.requireFrame(channel)
