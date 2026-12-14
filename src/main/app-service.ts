@@ -86,6 +86,7 @@ import { scanFolder } from './files/folder-info'
 import { PrivateFileTransfer } from './files/private-transfer'
 import { StagedStore, type StagedFile, type StagedSource } from './files/staged'
 import { sanitizeFileName, uniqueName } from './files/names'
+import { monotonicProgress } from './files/progress'
 import { receiveFolder } from './files/layout'
 import { NotificationManager } from './notify/manager'
 import {
@@ -4774,8 +4775,8 @@ export class AppService {
     this.emit({ type: 'file', file: persisted })
   }
 
-  // 私有文件通道的帧头只有 32 位文件号，必须是小整数；
-  // 历史数据里可能存着旧的超大文件号，不能拿来续号
+  // 文件号在帧头里是 64 位字段；这里仍生成 32 位小整数，
+  // 兼容历史数据和真实客户端的既有习惯
   private nextFileId(): number {
     if (this.fileSeq === 0) {
       this.fileSeq = 100000 + (Date.now() % 800000)
@@ -5900,9 +5901,9 @@ export class AppService {
     if (entry === null) return
     const task = this.repos.files.get(entry.fileTaskId)
     if (task === null || task.direction !== 'out') return
-    // 真实客户端的 1012 里总大小与已收是 32 位，超过 4 GB 会截断；
-    // 完成判定以本端文件大小为准，进度取本端与对端的较大值
-    const received = Math.max(task.received, recvdSize)
+    // 完成判定以本端文件大小为准；对端的 1012 进度会抖动，只取更大值，
+    // 避免接收方上报回退时界面进度条来回跳
+    const received = monotonicProgress(task.received, recvdSize, task.size)
     const total = task.size > 0 ? task.size : totalSize
     this.updatePrivateFileTask(
       entry.fileTaskId,
@@ -5987,11 +5988,15 @@ export class AppService {
     this.progressReportedAt.set(fileId, now)
     const task = this.repos.files.get(entry.fileTaskId)
     if (task === null) return
+    // 本端发送进度与对端 1012 进度会交替写同一个任务，而内网通上报的接收
+    // 进度会抖动；统一取最大值，进度条只前进不后退
+    const advanced = monotonicProgress(task.received, received, task.size)
     const next: FileTaskInfo = {
       ...task,
       state: 'transferring',
-      received,
-      size: Math.max(task.size, received),
+      received: advanced,
+      // 已知大小由 monotonicProgress 封顶；图片的 size 初始为 0，用已收进度补上
+      size: task.size > 0 ? task.size : advanced,
       updatedAt: Date.now()
     }
     this.repos.files.upsert(next)
@@ -6006,14 +6011,14 @@ export class AppService {
           entry.ip,
           entry.taskId,
           next.size,
-          Math.min(received, next.size),
-          transferSpeedText(received, next.size, now - started)
+          advanced,
+          transferSpeedText(advanced, next.size, now - started)
         )
         debugLog('file', '回报接收进度', {
           taskId: entry.taskId,
           ip: entry.ip,
           total: next.size,
-          received: Math.min(received, next.size)
+          received: advanced
         })
       }
     }
