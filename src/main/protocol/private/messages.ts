@@ -355,11 +355,12 @@ function escapeMsgBody(xml: string): string {
   return `${xml.slice(0, start + open.length)}${body}${xml.slice(end)}`
 }
 
+// RECEIPT=1 请求已读回执：内网通查看后回 1006；1005 仍只表示送达
 export function sendMsgXml(msgId: number, text: string, payloadId?: string): string {
   const xml = encodeChatMsg({
     Docver: DOCVER,
     MsgID: msgId,
-    Receipt: 0,
+    Receipt: 1,
     Msg: textJsonBody(text, payloadId),
     MsgTime: 0,
     Offline: 0,

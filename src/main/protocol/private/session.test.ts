@@ -188,6 +188,22 @@ describe('private session', () => {
     expect(aEvents).toContain('ack:1')
   })
 
+  it('fires the receipt callback when the peer reads a sent text', () => {
+    const clock = 0
+    const pair = connectPair(() => clock)
+    pair.a.start()
+    flushAll(pair)
+    expect(pair.a.state).toBe('ready')
+    expect(pair.b.state).toBe('ready')
+    expect(pair.a.sendText(21, '查看后回执')).toBe(true)
+    flushAll(pair)
+    expect(pair.bEvents).toContain('text:21:查看后回执')
+    expect(pair.aEvents).toContain('ack:21')
+    pair.b.sendReceipt(21)
+    flushAll(pair)
+    expect(pair.aEvents).toContain('receipt:21')
+  })
+
   it('refuses to send before ready and closes after 120s of silence', () => {
     let clock = 0
     const sent: Buffer[] = []
