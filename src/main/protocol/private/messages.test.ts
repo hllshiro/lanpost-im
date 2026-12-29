@@ -109,10 +109,10 @@ describe('private messages', () => {
     expect(xml).toContain('对方请求撤回一条消息')
   })
 
-  it('builds X_SEND_MSG with the captured JSON shape', () => {
+  it('builds X_SEND_MSG with the captured JSON shape and requests a read receipt', () => {
     const xml = sendMsgXml(7, '你好')
     expect(xml).toContain('<MSG_ID>7</MSG_ID>')
-    expect(xml).toContain('<RECEIPT>0</RECEIPT>')
+    expect(xml).toContain('<RECEIPT>1</RECEIPT>')
     expect(xml).toContain('&quot;app&quot;&nbsp;:&nbsp;&quot;shiyeline&quot;')
     expect(xml).toContain('&quot;v&quot;&nbsp;:&nbsp;&quot;你好&quot;')
     expect(xml).toContain('<MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>')
@@ -124,6 +124,18 @@ describe('private messages', () => {
       segments: [{ kind: 'text', text: '你好' }],
       payloadId: expect.any(String)
     })
+  })
+
+  it('keeps the receipt request ahead of MSG and parses the matching 1006 receipt', () => {
+    const xml = sendMsgXml(11, '查看后请回执')
+    expect(xml).toMatch(
+      /<MSG_ID>11<\/MSG_ID><RECEIPT>1<\/RECEIPT><MSG>[\s\S]*<\/MSG><MSG_TIME>0<\/MSG_TIME><OFFLINE>0<\/OFFLINE><HIDE_RECORD>0<\/HIDE_RECORD>/
+    )
+    const sent = parsePrivate(1004, xml)
+    expect(sent.kind).toBe('text')
+    if (sent.kind !== 'text') throw new Error('发送的 XML 应解析为文字消息')
+    expect(sent.msgId).toBe(11)
+    expect(parsePrivate(1006, sendReceiptXml(sent.msgId))).toEqual({ kind: 'receipt', msgId: 11 })
   })
 
   it('parses ack and receipt', () => {
