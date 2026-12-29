@@ -17,7 +17,7 @@ import {
   parsePath,
   type FileFrame
 } from './private-wire'
-import { PrivateFileTransfer } from './private-transfer'
+import { PrivateFileTransfer, type PrivateTransferConnection } from './private-transfer'
 
 const dirs: string[] = []
 const transfers: PrivateFileTransfer[] = []
@@ -43,21 +43,32 @@ async function freeTcpPort(): Promise<number> {
 function makeTransfer(
   port: number,
   events: string[],
-  callbacks: { onProgress?(fileId: number, received: number): void } = {}
+  callbacks: {
+    userId?: string
+    onProgress?(fileId: number, received: number, connection: PrivateTransferConnection): void
+    onDone?(fileId: number, path: string, connection: PrivateTransferConnection): void
+    onError?(fileId: number, error: Error, connection: PrivateTransferConnection): void
+  } = {}
 ): PrivateFileTransfer {
   const transfer = new PrivateFileTransfer({
     bindAddr: '127.0.0.1',
     port,
-    localUserId: '0123456789abcdef0123456789abcdef',
+    localUserId: callbacks.userId ?? '0123456789abcdef0123456789abcdef',
     localIp: '127.0.0.1',
     localName: '本机',
     callbacks: {
-      onProgress: (fileId, received) => {
+      onProgress: (fileId, received, connection) => {
         events.push(`progress:${fileId}:${received}`)
-        callbacks.onProgress?.(fileId, received)
+        callbacks.onProgress?.(fileId, received, connection)
       },
-      onDone: (fileId, path) => events.push(`done:${fileId}:${path}`),
-      onError: (fileId, error) => events.push(`error:${fileId}:${error.message}`)
+      onDone: (fileId, path, connection) => {
+        events.push(`done:${fileId}:${path}`)
+        callbacks.onDone?.(fileId, path, connection)
+      },
+      onError: (fileId, error, connection) => {
+        events.push(`error:${fileId}:${error.message}`)
+        callbacks.onError?.(fileId, error, connection)
+      }
     },
     onLog: (message) => events.push(`log:${message}`)
   })
@@ -337,5 +348,269 @@ describe('private file transfer', () => {
     await waitForEvent(senderEvents, 'error:')
     expect(existsSync(target)).toBe(false)
     expect(receiverEvents.some((event) => event.startsWith(`done:${fileId}:`))).toBe(false)
+  })
+
+  it('serves one reusable outgoing file to two receivers in sequence', async () => {
+    const dir = tempDir()
+    const source = join(dir, 'shared.bin')
+    const content = Buffer.alloc(150_000)
+    for (let index = 0; index < content.length; index += 1) content[index] = (index * 7) % 251
+    writeFileSync(source, content)
+
+    const senderPort = await freeTcpPort()
+    const senderEvents: string[] = []
+    const senderDone: PrivateTransferConnection[] = []
+    const sender = makeTransfer(senderPort, senderEvents, {
+      onDone: (_fileId, _path, connection) => senderDone.push(connection)
+    })
+    const firstEvents: string[] = []
+    const secondEvents: string[] = []
+    const first = makeTransfer(await freeTcpPort(), firstEvents, { userId: 'a'.repeat(12) })
+    const second = makeTransfer(await freeTcpPort(), secondEvents, { userId: 'b'.repeat(12) })
+    await sender.start()
+    await first.start()
+    await second.start()
+
+    const fileId = 71001
+    sender.registerOutgoing({ fileId, path: source, size: content.length, reusable: true })
+    const firstTarget = join(dir, 'first.bin')
+    const secondTarget = join(dir, 'second.bin')
+    first.registerIncoming({
+      fileId,
+      name: 'first.bin',
+      size: content.length,
+      savePath: firstTarget,
+      saveDir: dir
+    })
+    second.registerIncoming({
+      fileId,
+      name: 'second.bin',
+      size: content.length,
+      savePath: secondTarget,
+      saveDir: dir
+    })
+
+    await first.receive('127.0.0.1', senderPort, fileId, 'peer-sender')
+    await second.receive('127.0.0.1', senderPort, fileId, 'peer-sender')
+
+    expect(readFileSync(firstTarget).equals(content)).toBe(true)
+    expect(readFileSync(secondTarget).equals(content)).toBe(true)
+    expect(senderEvents.filter((event) => event === `done:${fileId}:${source}`)).toHaveLength(2)
+    expect(senderDone.map((connection) => connection.remoteUserId).sort()).toEqual([
+      'a'.repeat(12),
+      'b'.repeat(12)
+    ])
+    for (const connection of senderDone) {
+      expect(connection.remoteIp).toBe('127.0.0.1')
+    }
+  })
+
+  it('streams a reusable file to two concurrent receivers with independent progress', async () => {
+    const dir = tempDir()
+    const source = join(dir, 'concurrent.bin')
+    const content = Buffer.alloc(2 * 1024 * 1024)
+    for (let index = 0; index < content.length; index += 1) content[index] = (index * 13) % 251
+    writeFileSync(source, content)
+
+    const senderPort = await freeTcpPort()
+    const senderEvents: string[] = []
+    const senderDone: PrivateTransferConnection[] = []
+    const progressByUser = new Map<string, number>()
+    const sender = makeTransfer(senderPort, senderEvents, {
+      onProgress: (_fileId, received, connection) => {
+        progressByUser.set(
+          connection.remoteUserId,
+          Math.max(progressByUser.get(connection.remoteUserId) ?? 0, received)
+        )
+      },
+      onDone: (_fileId, _path, connection) => senderDone.push(connection)
+    })
+    const userIds = ['c'.repeat(12), 'd'.repeat(12)]
+    const receivers = [
+      makeTransfer(await freeTcpPort(), [], { userId: userIds[0] }),
+      makeTransfer(await freeTcpPort(), [], { userId: userIds[1] })
+    ]
+    await sender.start()
+    for (const receiver of receivers) await receiver.start()
+
+    const fileId = 82001
+    sender.registerOutgoing({ fileId, path: source, size: content.length, reusable: true })
+    const targets = [join(dir, 'c.bin'), join(dir, 'd.bin')]
+    receivers.forEach((receiver, index) => {
+      receiver.registerIncoming({
+        fileId,
+        name: `member-${index}.bin`,
+        size: content.length,
+        savePath: targets[index],
+        saveDir: dir
+      })
+    })
+
+    await Promise.all(
+      receivers.map((receiver, index) =>
+        receiver.receive('127.0.0.1', senderPort, fileId, `peer-${index}`)
+      )
+    )
+
+    targets.forEach((target) => {
+      expect(readFileSync(target).equals(content)).toBe(true)
+    })
+    expect(senderDone.map((connection) => connection.remoteUserId).sort()).toEqual(
+      [...userIds].sort()
+    )
+    expect(progressByUser.get(userIds[0])).toBe(content.length)
+    expect(progressByUser.get(userIds[1])).toBe(content.length)
+  })
+
+  it('keeps a reusable file available after one receiver drops out', async () => {
+    const dir = tempDir()
+    const source = join(dir, 'keep.bin')
+    const content = Buffer.alloc(3 * 1024 * 1024, 9)
+    writeFileSync(source, content)
+
+    const senderPort = await freeTcpPort()
+    const senderEvents: string[] = []
+    const senderErrors: PrivateTransferConnection[] = []
+    const senderDone: PrivateTransferConnection[] = []
+    const sender = makeTransfer(senderPort, senderEvents, {
+      onError: (_fileId, _error, connection) => senderErrors.push(connection),
+      onDone: (_fileId, _path, connection) => senderDone.push(connection)
+    })
+    const holder: { receiver: PrivateFileTransfer | null } = { receiver: null }
+    const dropping = makeTransfer(await freeTcpPort(), [], {
+      userId: 'e'.repeat(12),
+      onProgress: (fileId) => {
+        holder.receiver?.cancel(fileId)
+      }
+    })
+    holder.receiver = dropping
+    const healthy = makeTransfer(await freeTcpPort(), [], { userId: 'f'.repeat(12) })
+    await sender.start()
+    await dropping.start()
+    await healthy.start()
+
+    const fileId = 93001
+    sender.registerOutgoing({ fileId, path: source, size: content.length, reusable: true })
+    dropping.registerIncoming({
+      fileId,
+      name: 'drop.bin',
+      size: content.length,
+      savePath: join(dir, 'drop.bin'),
+      saveDir: dir
+    })
+
+    await expect(dropping.receive('127.0.0.1', senderPort, fileId, 'peer')).rejects.toThrow()
+    await waitForEvent(senderEvents, `error:${fileId}:`)
+    expect(senderErrors.map((connection) => connection.remoteUserId)).toEqual(['e'.repeat(12)])
+
+    const target = join(dir, 'healthy.bin')
+    healthy.registerIncoming({
+      fileId,
+      name: 'healthy.bin',
+      size: content.length,
+      savePath: target,
+      saveDir: dir
+    })
+    await healthy.receive('127.0.0.1', senderPort, fileId, 'peer')
+
+    expect(readFileSync(target).equals(content)).toBe(true)
+    expect(existsSync(source)).toBe(true)
+    expect(senderDone.map((connection) => connection.remoteUserId)).toEqual(['f'.repeat(12)])
+  })
+
+  it('suppresses cancel errors for concurrent connections and allows re-registering the file', async () => {
+    const dir = tempDir()
+    const source = join(dir, 'cancel.bin')
+    const content = Buffer.alloc(4 * 1024 * 1024, 5)
+    writeFileSync(source, content)
+
+    const senderPort = await freeTcpPort()
+    const senderEvents: string[] = []
+    let canceled = false
+    const sender = makeTransfer(senderPort, senderEvents, {
+      onProgress: (fileId) => {
+        if (canceled) return
+        canceled = true
+        sender.cancel(fileId)
+      }
+    })
+    const receivers = [
+      makeTransfer(await freeTcpPort(), [], { userId: '1'.repeat(12) }),
+      makeTransfer(await freeTcpPort(), [], { userId: '2'.repeat(12) })
+    ]
+    await sender.start()
+    for (const receiver of receivers) await receiver.start()
+
+    const fileId = 87001
+    sender.registerOutgoing({ fileId, path: source, size: content.length, reusable: true })
+    receivers.forEach((receiver, index) => {
+      receiver.registerIncoming({
+        fileId,
+        name: `cancel-${index}.bin`,
+        size: content.length,
+        savePath: join(dir, `cancel-${index}.bin`),
+        saveDir: dir
+      })
+    })
+
+    const results = await Promise.allSettled(
+      receivers.map((receiver) => receiver.receive('127.0.0.1', senderPort, fileId, 'peer'))
+    )
+    expect(results.map((result) => result.status)).toEqual(['rejected', 'rejected'])
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(senderEvents.some((event) => event.startsWith(`error:${fileId}:`))).toBe(false)
+
+    sender.registerOutgoing({ fileId, path: source, size: content.length, reusable: true })
+    const again = makeTransfer(await freeTcpPort(), [], { userId: '3'.repeat(12) })
+    await again.start()
+    const target = join(dir, 'again.bin')
+    again.registerIncoming({
+      fileId,
+      name: 'again.bin',
+      size: content.length,
+      savePath: target,
+      saveDir: dir
+    })
+    await again.receive('127.0.0.1', senderPort, fileId, 'peer')
+    expect(readFileSync(target).equals(content)).toBe(true)
+  })
+
+  it('rejects a second download of a one-shot outgoing file', async () => {
+    const dir = tempDir()
+    const source = join(dir, 'once.bin')
+    const content = Buffer.alloc(40_000, 4)
+    writeFileSync(source, content)
+
+    const senderPort = await freeTcpPort()
+    const senderEvents: string[] = []
+    const sender = makeTransfer(senderPort, senderEvents)
+    const first = makeTransfer(await freeTcpPort(), [], { userId: '4'.repeat(12) })
+    const second = makeTransfer(await freeTcpPort(), [], { userId: '5'.repeat(12) })
+    await sender.start()
+    await first.start()
+    await second.start()
+
+    const fileId = 66001
+    sender.registerOutgoing({ fileId, path: source, size: content.length })
+    const firstTarget = join(dir, 'once-first.bin')
+    first.registerIncoming({
+      fileId,
+      name: 'once-first.bin',
+      size: content.length,
+      savePath: firstTarget,
+      saveDir: dir
+    })
+    await first.receive('127.0.0.1', senderPort, fileId, 'peer')
+    expect(readFileSync(firstTarget).equals(content)).toBe(true)
+
+    second.registerIncoming({
+      fileId,
+      name: 'once-second.bin',
+      size: content.length,
+      savePath: join(dir, 'once-second.bin'),
+      saveDir: dir
+    })
+    await expect(second.receive('127.0.0.1', senderPort, fileId, 'peer')).rejects.toThrow()
+    expect(senderEvents.filter((event) => event === `done:${fileId}:${source}`)).toHaveLength(1)
   })
 })

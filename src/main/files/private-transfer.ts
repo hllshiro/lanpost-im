@@ -31,10 +31,16 @@ const FILE_READ_BLOCK = 1024 * 1024
 const CONNECT_TIMEOUT_MS = 5000
 const IDLE_TIMEOUT_MS = 60_000
 
+export interface PrivateTransferConnection {
+  remoteIp: string
+  remotePort: number
+  remoteUserId: string
+}
+
 export interface PrivateTransferCallbacks {
-  onProgress(fileId: number, received: number): void
-  onDone(fileId: number, path: string): void
-  onError(fileId: number, error: Error): void
+  onProgress(fileId: number, received: number, connection: PrivateTransferConnection): void
+  onDone(fileId: number, path: string, connection: PrivateTransferConnection): void
+  onError(fileId: number, error: Error, connection: PrivateTransferConnection): void
 }
 
 export interface OutgoingPrivateFile {
@@ -43,6 +49,8 @@ export interface OutgoingPrivateFile {
   size: number
   // 反向推送图片时窗口消息里带的 “文件号|md5”
   window?: string
+  // 群文件允许多个接收者取同一个源文件；单聊任务仍保持取一次后失效
+  reusable?: boolean
 }
 
 export interface IncomingPrivateFile {
@@ -71,6 +79,11 @@ export interface PrivateTransferOptions {
 
 function toError(value: unknown): Error {
   return value instanceof Error ? value : new Error(String(value))
+}
+
+function normalizeRemoteIp(address: string | undefined): string {
+  if (address === undefined) return ''
+  return address.startsWith('::ffff:') ? address.slice(7) : address
 }
 
 // 对端握手里的 <U> 块，字段与真实客户端抓包一致；接收端只用来显示发送方资料
@@ -275,7 +288,7 @@ export class PrivateFileTransfer {
     const socket = await this.dial(peerIp, peerPort)
     if (this.canceled.has(fileId)) {
       socket.destroy()
-      this.canceled.delete(fileId)
+      if (!this.hasSocketForFile(fileId)) this.canceled.delete(fileId)
       throw new Error('文件传输已取消')
     }
     await this.receiveOver(socket, new FrameChannel(socket), task, fileId, peerUserId, false)
@@ -294,10 +307,10 @@ export class PrivateFileTransfer {
     const socket = await this.dial(peerIp, peerPort)
     if (this.canceled.has(fileId)) {
       socket.destroy()
-      this.canceled.delete(fileId)
+      if (!this.hasSocketForFile(fileId)) this.canceled.delete(fileId)
       throw new Error('文件传输已取消')
     }
-    await this.sendOver(socket, new FrameChannel(socket), task, false)
+    await this.sendOver(socket, new FrameChannel(socket), task, false, '')
   }
 
   private async receiveOver(
@@ -308,8 +321,11 @@ export class PrivateFileTransfer {
     peerUserId: string,
     listener: boolean
   ): Promise<void> {
+    const connection = this.connectionOf(socket, peerUserId)
     if (this.canceled.has(fileId)) {
       socket.destroy()
+      this.socketFiles.delete(socket)
+      this.clearTransferStateIfIdle(fileId)
       throw new Error('文件传输已取消')
     }
     this.active.add(socket)
@@ -359,7 +375,7 @@ export class PrivateFileTransfer {
       // 空文件没有数据帧，发完路径就算收完，否则会一直等数据
       if (task.size === 0) {
         this.forget(fileId)
-        this.options.callbacks.onDone(fileId, task.savePath)
+        this.options.callbacks.onDone(fileId, task.savePath, connection)
         socket.end()
         return
       }
@@ -390,17 +406,17 @@ export class PrivateFileTransfer {
           if (writeError !== null) throw writeError
         }
         const received = Math.min(header.offset + header.chunkSize, task.size)
-        this.options.callbacks.onProgress(fileId, received)
+        this.options.callbacks.onProgress(fileId, received, connection)
         if (received >= task.size) break
       }
       await Promise.all(writes)
       if (writeError !== null) throw writeError
       this.forget(fileId)
-      this.options.callbacks.onDone(fileId, task.savePath)
+      this.options.callbacks.onDone(fileId, task.savePath, connection)
       socket.end()
     } catch (error) {
       if (!this.canceled.has(fileId)) {
-        this.options.callbacks.onError(fileId, toError(error))
+        this.options.callbacks.onError(fileId, toError(error), connection)
       }
       throw error
     } finally {
@@ -414,8 +430,7 @@ export class PrivateFileTransfer {
       }
       this.active.delete(socket)
       this.socketFiles.delete(socket)
-      this.canceled.delete(fileId)
-      this.boundIncoming.delete(fileId)
+      this.clearTransferStateIfIdle(fileId)
     }
   }
 
@@ -423,10 +438,14 @@ export class PrivateFileTransfer {
     socket: Socket,
     channel: FrameChannel,
     task: OutgoingPrivateFile,
-    listener: boolean
+    listener: boolean,
+    remoteUserId: string
   ): Promise<void> {
+    const connection = this.connectionOf(socket, remoteUserId)
     if (this.canceled.has(task.fileId)) {
       socket.destroy()
+      this.socketFiles.delete(socket)
+      this.clearTransferStateIfIdle(task.fileId)
       throw new Error('文件传输已取消')
     }
     this.active.add(socket)
@@ -447,9 +466,11 @@ export class PrivateFileTransfer {
         if (hello.type !== FILE_FRAME_HELLO) {
           throw new Error(`私有文件通道期望接收方握手，收到类型 ${hello.type}`)
         }
-        if (parseHello(hello.body).fileId !== task.fileId) {
+        const parsedHello = parseHello(hello.body)
+        if (parsedHello.fileId !== task.fileId) {
           throw new Error('私有文件通道握手了错误的文件')
         }
+        connection.remoteUserId = parsedHello.selfId
         socket.write(
           encodeFileFrame(
             FILE_FRAME_ACK,
@@ -481,19 +502,21 @@ export class PrivateFileTransfer {
           break
         }
       }
-      await this.streamFile(socket, task)
-      this.forget(task.fileId)
-      this.options.callbacks.onDone(task.fileId, task.path)
+      await this.streamFile(socket, task, connection)
+      if (task.reusable !== true) {
+        this.forget(task.fileId)
+      }
+      this.options.callbacks.onDone(task.fileId, task.path, connection)
       socket.end()
     } catch (error) {
       if (!this.canceled.has(task.fileId)) {
-        this.options.callbacks.onError(task.fileId, toError(error))
+        this.options.callbacks.onError(task.fileId, toError(error), connection)
       }
       throw error
     } finally {
       this.active.delete(socket)
       this.socketFiles.delete(socket)
-      this.canceled.delete(task.fileId)
+      this.clearTransferStateIfIdle(task.fileId)
     }
   }
 
@@ -511,48 +534,59 @@ export class PrivateFileTransfer {
     socket.setNoDelay(true)
     socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy())
     const channel = new FrameChannel(socket)
-    const first = await this.requireFrame(channel)
-    if (first.type === FILE_FRAME_WINDOW) {
-      // 反向接收：对端是发送方，本端是接收方，按接收流程发 HELLO 并收数据。
-      // 窗口帧正文偏移 40 是这一路要推的文件号（64 位），必须按它找任务，
-      // 不能随便取一个待接收任务
-      const pushedId = first.body.length >= 48 ? Number(first.body.readBigUInt64BE(40)) : 0
-      const task = this.resolveIncoming(pushedId)
-      if (task === undefined) {
-        throw new Error('私有文件通道收到窗口消息但没有待接收任务')
-      }
-      await this.receiveOver(socket, channel, task, task.fileId, '', false)
-      return
-    }
-    if (first.type !== FILE_FRAME_HELLO) {
-      throw new Error(`私有文件通道期望握手，收到类型 ${first.type}`)
-    }
-    const parsed = parseHello(first.body)
-    const incoming = this.incoming.get(parsed.fileId)
-    if (incoming !== undefined) {
-      // 接收方自己监听：回 ACK、发 PATH，然后收数据
-      await this.receiveOver(socket, channel, incoming, parsed.fileId, parsed.selfId, true)
-      return
-    }
-    const outgoing = this.outgoing.get(parsed.fileId)
-    if (outgoing === undefined) {
-      // 头像走同一个文件端口：文件号就是本机公布的 USER_FACE id，内容不用解析
-      const avatar = this.options.resolveAvatar?.(parsed.fileId) ?? null
-      if (avatar !== null) {
-        await this.serveAvatar(socket, channel, parsed.fileId, avatar)
+    let fileId: number | null = null
+    try {
+      const first = await this.requireFrame(channel)
+      if (first.type === FILE_FRAME_WINDOW) {
+        // 反向接收：对端是发送方，本端是接收方，按接收流程发 HELLO 并收数据。
+        // 窗口帧正文偏移 40 是这一路要推的文件号（64 位），必须按它找任务，
+        // 不能随便取一个待接收任务
+        const pushedId = first.body.length >= 48 ? Number(first.body.readBigUInt64BE(40)) : 0
+        const task = this.resolveIncoming(pushedId)
+        if (task === undefined) {
+          throw new Error('私有文件通道收到窗口消息但没有待接收任务')
+        }
+        fileId = task.fileId
+        this.socketFiles.set(socket, task.fileId)
+        await this.receiveOver(socket, channel, task, task.fileId, '', false)
         return
       }
-      const groupPhoto = this.options.resolveGroupPhoto?.(first.body) ?? null
-      if (groupPhoto !== null) {
-        await this.serveAvatar(socket, channel, parsed.fileId, groupPhoto)
+      if (first.type !== FILE_FRAME_HELLO) {
+        throw new Error(`私有文件通道期望握手，收到类型 ${first.type}`)
+      }
+      const parsed = parseHello(first.body)
+      fileId = parsed.fileId
+      this.socketFiles.set(socket, parsed.fileId)
+      const incoming = this.incoming.get(parsed.fileId)
+      if (incoming !== undefined) {
+        // 接收方自己监听：回 ACK、发 PATH，然后收数据
+        await this.receiveOver(socket, channel, incoming, parsed.fileId, parsed.selfId, true)
         return
       }
-      this.log(
-        `未知文件 ${parsed.fileId} 的握手（${socket.remoteAddress ?? '?'}:${socket.remotePort ?? 0} -> 本机 ${socket.localPort ?? 0}）：${first.body.toString('hex').slice(0, 800)}`
-      )
-      throw new Error(`私有文件通道收到未知文件 ${parsed.fileId} 的握手`)
+      const outgoing = this.outgoing.get(parsed.fileId)
+      if (outgoing === undefined) {
+        // 头像走同一个文件端口：文件号就是本机公布的 USER_FACE id，内容不用解析
+        const avatar = this.options.resolveAvatar?.(parsed.fileId) ?? null
+        if (avatar !== null) {
+          await this.serveAvatar(socket, channel, parsed.fileId, avatar)
+          return
+        }
+        const groupPhoto = this.options.resolveGroupPhoto?.(first.body) ?? null
+        if (groupPhoto !== null) {
+          await this.serveAvatar(socket, channel, parsed.fileId, groupPhoto)
+          return
+        }
+        this.log(
+          `未知文件 ${parsed.fileId} 的握手（${socket.remoteAddress ?? '?'}:${socket.remotePort ?? 0} -> 本机 ${socket.localPort ?? 0}）：${first.body.toString('hex').slice(0, 800)}`
+        )
+        throw new Error(`私有文件通道收到未知文件 ${parsed.fileId} 的握手`)
+      }
+      await this.sendOver(socket, channel, outgoing, true, parsed.selfId)
+    } finally {
+      this.active.delete(socket)
+      this.socketFiles.delete(socket)
+      if (fileId !== null) this.clearTransferStateIfIdle(fileId)
     }
-    await this.sendOver(socket, channel, outgoing, true)
   }
 
   // 对端取头像：回大小，等它发来请求帧，然后把头像文件推过去
@@ -570,7 +604,11 @@ export class PrivateFileTransfer {
       )
     )
     await this.requireFrame(channel)
-    await this.streamFile(socket, { fileId, path: file.path, size: file.size })
+    await this.streamFile(
+      socket,
+      { fileId, path: file.path, size: file.size },
+      this.connectionOf(socket, '')
+    )
     socket.end()
   }
 
@@ -725,7 +763,11 @@ export class PrivateFileTransfer {
     return undefined
   }
 
-  private async streamFile(socket: Socket, task: OutgoingPrivateFile): Promise<void> {
+  private async streamFile(
+    socket: Socket,
+    task: OutgoingPrivateFile,
+    connection: PrivateTransferConnection
+  ): Promise<void> {
     const handle = await open(task.path, 'r')
     try {
       // 一次读一大块再切成 32 KB 的帧：读盘是异步的，每帧读一次会把
@@ -754,7 +796,7 @@ export class PrivateFileTransfer {
           sent += chunkLength
         }
         offset += result.bytesRead
-        this.options.callbacks.onProgress(task.fileId, offset)
+        this.options.callbacks.onProgress(task.fileId, offset, connection)
       }
     } finally {
       await handle.close()
@@ -803,6 +845,28 @@ export class PrivateFileTransfer {
 
   private log(message: string): void {
     this.options.onLog(message)
+  }
+
+  private connectionOf(socket: Socket, remoteUserId: string): PrivateTransferConnection {
+    return {
+      remoteIp: normalizeRemoteIp(socket.remoteAddress),
+      remotePort: socket.remotePort ?? 0,
+      remoteUserId
+    }
+  }
+
+  private hasSocketForFile(fileId: number): boolean {
+    for (const id of this.socketFiles.values()) {
+      if (id === fileId) return true
+    }
+    return false
+  }
+
+  // 同一 fileId 可能有多个并发连接，最后一个连接收尾时才清理取消与去重状态
+  private clearTransferStateIfIdle(fileId: number): void {
+    if (this.hasSocketForFile(fileId)) return
+    this.canceled.delete(fileId)
+    this.boundIncoming.delete(fileId)
   }
 }
 
