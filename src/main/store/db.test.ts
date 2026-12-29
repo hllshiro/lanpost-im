@@ -177,10 +177,10 @@ describe('openDatabase', () => {
 })
 
 describe('gateway schema', () => {
-  it('建库后版本为 7 且包含四张 gateway 表', () => {
+  it('建库后使用当前版本且包含四张 gateway 表', () => {
     const db = openDatabase(':memory:')
     const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-    expect(version.user_version).toBe(7)
+    expect(version.user_version).toBe(SCHEMA_VERSION)
     const tables = db
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'gateway_%'`)
       .all() as Array<{ name: string }>

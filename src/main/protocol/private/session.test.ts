@@ -15,7 +15,13 @@ import {
   parseReliablePayload
 } from './enet'
 import type { PrivateProfile } from './messages'
-import { handshakeXml, readyXml, sendMsgXml } from './messages'
+import {
+  handshakeXml,
+  offlineDeleteXml,
+  offlineSendCompletedXml,
+  readyXml,
+  sendMsgXml
+} from './messages'
 import { decodeFrame, encodeFrame } from './frame'
 import { PrivateSession } from './session'
 
@@ -34,9 +40,11 @@ function makeSession(
   role: 'client' | 'server',
   send: (data: Buffer) => void,
   events: string[],
-  now: () => number
+  now: () => number,
+  ackOffline = false
 ): PrivateSession {
-  return new PrivateSession({
+  let session: PrivateSession | null = null
+  session = new PrivateSession({
     role,
     remoteIp: '127.0.0.1',
     remotePort: 9012,
@@ -50,9 +58,15 @@ function makeSession(
     send,
     now,
     callbacks: {
-      onText: (id, text) => events.push(`text:${id}:${text}`),
+      onText: (id, text, _images, _segments, _payloadId, offline) => {
+        events.push(offline ? `text:${id}:${text}:offline` : `text:${id}:${text}`)
+        // 模拟 AppService 在私有消息持久化完成后补发离线 ACK
+        if (ackOffline && offline && session !== null) session.ackText(id)
+      },
       onUnsupported: (id) => events.push(`unsupported:${id}`),
       onTyping: (type) => events.push(`typing:${type}`),
+      onOfflineSendCompleted: (type) => events.push(`offline-send-completed:${type}`),
+      onOfflineDelete: (type) => events.push(`offline-delete:${type}`),
       onRecall: (id, target) => events.push(`recall:${id}:${target}`),
       onAck: (id) => events.push(`ack:${id}`),
       onReceipt: (id) => events.push(`receipt:${id}`),
@@ -93,6 +107,7 @@ function makeSession(
       onLog: () => {}
     }
   })
+  return session
 }
 
 interface Pair {
@@ -491,5 +506,81 @@ describe('private session', () => {
     expect(events).toContain('profile:peer-user')
     session.receive(reliable(3, 1004, sendMsgXml(77, '迟到的手势资料')))
     expect(events).toContain('text:77:迟到的手势资料')
+  })
+
+  it('defers offline delete until 1022 and routes both offline commands', () => {
+    const clock = 0
+    const sent: Buffer[] = []
+    const events: string[] = []
+    const session = makeSession(
+      'client',
+      (d) => sent.push(d),
+      events,
+      () => clock,
+      true
+    )
+    session.start()
+    const connectId = parseConnectPayload(decodeDatagram(sent[0]!).commands[0]!.payload).connectId
+    session.receive(
+      encodeDatagram(
+        0,
+        0x1111,
+        [
+          {
+            command: ENET_CMD_VERIFY | ENET_FLAG_ACK,
+            channelId: 0xff,
+            reliableSeq: 1,
+            payload: buildVerifyPayload(0, connectId, 2)
+          }
+        ],
+        2
+      )
+    )
+    const reliable = (seq: number, cmd: number, xml: string): Buffer =>
+      encodeDatagram(
+        1,
+        seq,
+        [
+          {
+            command: ENET_CMD_SEND_RELIABLE | ENET_FLAG_ACK,
+            channelId: 0,
+            reliableSeq: seq,
+            payload: buildReliablePayload(encodeFrame(cmd, xml))
+          }
+        ],
+        2
+      )
+    const offlineMessage = (msgId: number, payloadId: string): string =>
+      sendMsgXml(msgId, '离线内容', payloadId)
+        .replace('<MSG_TIME>0</MSG_TIME>', '<MSG_TIME>1790000000</MSG_TIME>')
+        .replace('<OFFLINE>0</OFFLINE>', '<OFFLINE>1</OFFLINE>')
+
+    session.receive(reliable(1, 1018, readyXml('peer')))
+    session.receive(reliable(2, 1000, handshakeXml({ ...profile, name: '对端' }, 'peer-user')))
+    sent.splice(0)
+    events.splice(0)
+
+    // 每条离线消息应用层持久化后立即补 ACK；重复投递也要补 ACK
+    session.receive(reliable(3, 1004, offlineMessage(201, 'offline-201')))
+    session.receive(reliable(4, 1004, offlineMessage(201, 'offline-201')))
+    expect(events.filter((event) => event === 'text:201:离线内容:offline')).toHaveLength(2)
+    let frames = appFrames(sent)
+    expect(frames.map((frame) => [frame.cmd, frame.xml])).toEqual([
+      [1005, '<X_SEND_MSG_ACK docver="1"><MSG_ID>201</MSG_ID></X_SEND_MSG_ACK>'],
+      [1005, '<X_SEND_MSG_ACK docver="1"><MSG_ID>201</MSG_ID></X_SEND_MSG_ACK>']
+    ])
+    expect(frames.some((frame) => frame.cmd === 1023)).toBe(false)
+
+    // 收到 1022 才发一次 TYPE=0 的 1023，并交给完成边界回调
+    session.receive(reliable(5, 1022, offlineSendCompletedXml(0)))
+    expect(events).toContain('offline-send-completed:0')
+    frames = appFrames(sent)
+    expect(frames.map((frame) => frame.cmd)).toEqual([1005, 1005, 1023])
+    expect(events.some((event) => event.startsWith('unsupported:'))).toBe(false)
+
+    // 对端回 1023 时识别并交给删除确认回调，仍不进入未知命令分支
+    session.receive(reliable(6, 1023, offlineDeleteXml(0)))
+    expect(events).toContain('offline-delete:0')
+    expect(events.some((event) => event.startsWith('unsupported:'))).toBe(false)
   })
 })

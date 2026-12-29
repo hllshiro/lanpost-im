@@ -1,5 +1,10 @@
 import { createSocket, type Socket } from 'node:dgram'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { openDatabase } from '../../store/db'
+import { PrivateIncomingInbox } from '../../messages/private-inbox'
 import { decodeBeacon, encodeBeacon } from './beacon'
 import {
   ENET_CMD_ACK,
@@ -15,10 +20,17 @@ import {
   decodeDatagram,
   encodeDatagram,
   parseConnectPayload,
+  parseReliablePayload,
   parseVerifyPayload
 } from './enet'
-import { handshakeXml, readyXml, sendMsgXml } from './messages'
-import { encodeFrame } from './frame'
+import {
+  handshakeXml,
+  offlineDeleteXml,
+  offlineSendCompletedXml,
+  readyXml,
+  sendMsgXml
+} from './messages'
+import { decodeFrame, encodeFrame } from './frame'
 import { PrivateService, type PrivateServiceOptions } from './service'
 
 const cleanups: Array<() => void> = []
@@ -535,6 +547,146 @@ describe('private service', () => {
     await waitFor(() => (texts.length > 0 ? texts : null))
     expect(profiles).toEqual([['127.0.0.1', 'peer-user']])
     expect(texts).toEqual([['127.0.0.1', 77, '先到的手势资料']])
+    acknowledgePending(peer, service.localEnetPort, sessionId)
+  })
+
+  it('persists offline messages before ACK and sends one 1023 after 1022', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lanpost-offline-flow-'))
+    const db = openDatabase(join(dir, 'lanpost.db'))
+    cleanups.push(() => {
+      db.close()
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    })
+    const peer = await fakePeer()
+    const inserted: number[] = []
+    const offlineDeletes: number[] = []
+    const completed: number[] = []
+    const notices: number[] = []
+    const unsupported: number[] = []
+    const inbox = new PrivateIncomingInbox(db, (_input, message) => {
+      inserted.push(message.id)
+      notices.push(message.id)
+    })
+    const service = new PrivateService(
+      options(peer.port, {
+        onText: (ip, msgId, text, _images, _segments, payloadId, offline) => {
+          expect(offline).toBe(true)
+          const message = inbox.receive({
+            senderId: 'peer-user',
+            peerKey: 'peer-user',
+            peerName: '对端',
+            text,
+            remoteSeq: msgId,
+            payloadId,
+            meta: JSON.stringify({
+              source: 'private',
+              msgId: String(msgId),
+              nwtPayloadId: payloadId
+            })
+          })
+          service.ackReceivedText(ip, msgId)
+          if (message === null) return
+        },
+        onOfflineSendCompleted: (_ip, type) => completed.push(type),
+        onOfflineDelete: (_ip, type) => offlineDeletes.push(type),
+        onUnsupported: (_ip, msgId) => unsupported.push(msgId)
+      })
+    )
+    await service.start()
+    cleanups.push(() => void service.stop())
+
+    const sessionId = 2
+    const connect = await waitFor(
+      () => peer.received.find((d) => isCommand(d, ENET_CMD_CONNECT)) ?? null
+    )
+    const connectId = parseConnectPayload(decodeDatagram(connect).commands[0].payload).connectId
+    peer.received.length = 0
+    peer.socket.send(verifyDatagram(connectId, sessionId), service.localEnetPort, '127.0.0.1')
+    await waitFor(() => (peer.received.length >= 2 ? true : null))
+    acknowledgePending(peer, service.localEnetPort, sessionId)
+    peer.socket.send(
+      reliableDatagram(1, 1018, readyXml('peer'), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    peer.socket.send(
+      reliableDatagram(2, 1000, handshakeXml(testProfile, 'peer-user'), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    await waitFor(() => (service.isReady('127.0.0.1') ? true : null))
+    acknowledgePending(peer, service.localEnetPort, sessionId)
+    peer.received.length = 0
+
+    const appFrames = (): Array<{ cmd: number; xml: string }> => {
+      const frames: Array<{ cmd: number; xml: string }> = []
+      for (const data of peer.received) {
+        const decoded = decodeDatagram(data)
+        for (const command of decoded.commands) {
+          if ((command.command & 0x7f) === ENET_CMD_SEND_RELIABLE) {
+            frames.push(decodeFrame(parseReliablePayload(command.payload)))
+          }
+        }
+      }
+      return frames
+    }
+    const offlineXml = (msgId: number, payloadId: string): string =>
+      sendMsgXml(msgId, '离线消息', payloadId)
+        .replace('<MSG_TIME>0</MSG_TIME>', '<MSG_TIME>1790000000</MSG_TIME>')
+        .replace('<OFFLINE>0</OFFLINE>', '<OFFLINE>1</OFFLINE>')
+
+    peer.socket.send(
+      reliableDatagram(3, 1004, offlineXml(201, 'offline-201'), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    peer.socket.send(
+      reliableDatagram(4, 1004, offlineXml(201, 'offline-201'), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    const acks = await waitFor(() => {
+      const frames = appFrames().filter((frame) => frame.cmd === 1005)
+      return frames.length >= 2 ? frames : null
+    })
+    expect(acks.map((frame) => frame.xml)).toEqual([
+      '<X_SEND_MSG_ACK docver="1"><MSG_ID>201</MSG_ID></X_SEND_MSG_ACK>',
+      '<X_SEND_MSG_ACK docver="1"><MSG_ID>201</MSG_ID></X_SEND_MSG_ACK>'
+    ])
+    expect(appFrames().some((frame) => frame.cmd === 1023)).toBe(false)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages').get()).toEqual({ n: 1 })
+    expect(db.prepare('SELECT unread FROM conversations').get()).toEqual({ unread: 1 })
+    expect(inserted).toHaveLength(1)
+    expect(notices).toHaveLength(1)
+    expect(completed).toEqual([])
+    expect(offlineDeletes).toEqual([])
+    expect(unsupported).toEqual([])
+
+    acknowledgePending(peer, service.localEnetPort, sessionId)
+    peer.received.length = 0
+    peer.socket.send(
+      reliableDatagram(5, 1022, offlineSendCompletedXml(0), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    const deletes = await waitFor(() => {
+      const frames = appFrames().filter((frame) => frame.cmd === 1023)
+      return frames.length > 0 ? frames : null
+    })
+    expect(deletes.map((frame) => frame.xml)).toEqual([
+      '<X_OFFLINE_DELETE docver="1"><TYPE>0</TYPE></X_OFFLINE_DELETE>'
+    ])
+    expect(completed).toEqual([0])
+    expect(unsupported).toEqual([])
+
+    peer.socket.send(
+      reliableDatagram(6, 1023, offlineDeleteXml(0), sessionId),
+      service.localEnetPort,
+      '127.0.0.1'
+    )
+    await waitFor(() => (offlineDeletes.includes(0) ? true : null))
+    expect(offlineDeletes).toEqual([0])
+    expect(unsupported).toEqual([])
     acknowledgePending(peer, service.localEnetPort, sessionId)
   })
 
