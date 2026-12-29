@@ -100,6 +100,7 @@ function options(
       onRecall: () => {},
       onAck: () => {},
       onReceipt: () => {},
+      onReadReceipt: () => {},
       onProfile: () => {},
       onFileOffer: () => {},
       onFileOperate: () => {},

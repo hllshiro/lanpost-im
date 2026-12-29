@@ -129,6 +129,8 @@ export interface PrivateGroupFileRef {
   folder: boolean
 }
 
+export type ReadReceiptKind = 'modern' | 'legacy'
+
 export type IncomingPrivate =
   | {
       kind: 'text'
@@ -138,10 +140,12 @@ export type IncomingPrivate =
       segments: PrivateContentSegment[]
       // 载荷里的 32 位消息号，撤回时用它指向原消息
       payloadId: string
+      receiptRequest?: ReadReceiptKind
       // 对端离线队列补发；在线消息保持不携带该字段
       offline?: boolean
     }
   | { kind: 'text-unsupported'; msgId: number }
+  | { kind: 'read-receipt'; msgId: number; text: string }
   | { kind: 'typing'; type: number }
   | { kind: 'offline-send-completed'; type: number }
   | { kind: 'offline-delete'; type: number }
@@ -309,7 +313,7 @@ export function createPayloadId(): string {
   return randomBytes(16).toString('hex')
 }
 
-function textJsonBody(text: string, payloadId = createPayloadId()): string {
+function textJsonBody(text: string, payloadId = createPayloadId(), type: '0' | '1' = '0'): string {
   const id = payloadId
   return [
     '{',
@@ -331,7 +335,7 @@ function textJsonBody(text: string, payloadId = createPayloadId()): string {
     '      "u" : "0"',
     '   },',
     `   "id" : "${id}",`,
-    '   "type" : "0",',
+    `   "type" : "${type}",`,
     '   "ver" : "6.0"',
     '}'
   ].join('\n')
@@ -363,13 +367,53 @@ function escapeMsgBody(xml: string): string {
   return `${xml.slice(0, start + open.length)}${body}${xml.slice(end)}`
 }
 
-// RECEIPT=1 请求已读回执：内网通查看后回 1006；1005 仍只表示送达
+// 内网通新协议把“请求已读回执”放在载荷 type=1，外层 RECEIPT 保持 0
 export function sendMsgXml(msgId: number, text: string, payloadId?: string): string {
   const xml = encodeChatMsg({
     Docver: DOCVER,
     MsgID: msgId,
-    Receipt: 1,
-    Msg: textJsonBody(text, payloadId),
+    Receipt: 0,
+    Msg: textJsonBody(text, payloadId, '1'),
+    MsgTime: 0,
+    Offline: 0,
+    HideRecord: 0
+  })
+  return escapeMsgBody(xml)
+}
+
+function readReceiptJsonBody(text: string, payloadId: string): string {
+  return [
+    '{',
+    '   "app" : "shiyeline",',
+    '   "dt" : [',
+    '      {',
+    '         "txt" : {',
+    '            "t" : "normal",',
+    `            "v" : ${JSON.stringify(text)}`,
+    '         }',
+    '      }',
+    '   ],',
+    '   "ft" : {',
+    '      "s" : "10"',
+    '   },',
+    `   "id" : "${payloadId}",`,
+    '   "type" : "8",',
+    '   "ver" : "6.0"',
+    '}'
+  ].join('\n')
+}
+
+// 已读回执也是 1004 消息：type=8 回显原文字，使用新的消息号，外层 RECEIPT=0
+export function sendReadReceiptXml(
+  msgId: number,
+  text: string,
+  payloadId = createPayloadId()
+): string {
+  const xml = encodeChatMsg({
+    Docver: DOCVER,
+    MsgID: msgId,
+    Receipt: 0,
+    Msg: readReceiptJsonBody(text, payloadId),
     MsgTime: 0,
     Offline: 0,
     HideRecord: 0
@@ -1074,6 +1118,21 @@ function textFromJson(raw: string): string | null {
   return text === '' ? null : text
 }
 
+function messageTypeFromJson(raw: string): string {
+  const json = raw.replace(/&nbsp;/g, ' ').replace(/&quot;/g, '"')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return ''
+  }
+  if (typeof parsed !== 'object' || parsed === null) return ''
+  const type = (parsed as { type?: unknown }).type
+  if (typeof type === 'string') return type.trim()
+  if (typeof type === 'number') return String(type)
+  return ''
+}
+
 // dt 里文字和图片可以交替出现，按原顺序记下来，气泡按这个顺序排版
 export interface PrivateContentSegment {
   kind: 'text' | 'image'
@@ -1238,6 +1297,9 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
       if (msg === null) {
         return unrecognized(cmd)
       }
+      if (messageTypeFromJson(msg.Msg) === '8') {
+        return { kind: 'read-receipt', msgId: msg.MsgID, text: textFromJson(msg.Msg) ?? '' }
+      }
       const targetId = recallTargetFromJson(msg.Msg)
       if (targetId !== '') {
         return { kind: 'recall', msgId: msg.MsgID, targetId }
@@ -1253,6 +1315,8 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
         .map((segment) => segment.text ?? '')
         .join('')
       const stickersOnly = images.length > 0 && images.every((ref) => ref.sticker === true)
+      const receiptRequest: ReadReceiptKind | undefined =
+        messageTypeFromJson(msg.Msg) === '1' ? 'modern' : msg.Receipt === 1 ? 'legacy' : undefined
       return {
         kind: 'text',
         msgId: msg.MsgID,
@@ -1264,6 +1328,7 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
         images,
         segments,
         payloadId: payloadIdFromJson(msg.Msg),
+        ...(receiptRequest !== undefined ? { receiptRequest } : {}),
         ...(msg.Offline !== 0 ? { offline: true } : {})
       }
     }

@@ -58,8 +58,9 @@ function makeSession(
     send,
     now,
     callbacks: {
-      onText: (id, text, _images, _segments, _payloadId, offline) => {
+      onText: (id, text, _images, _segments, _payloadId, offline, receiptRequest) => {
         events.push(offline ? `text:${id}:${text}:offline` : `text:${id}:${text}`)
+        if (receiptRequest !== undefined) events.push(`receipt-request:${id}:${receiptRequest}`)
         // 模拟 AppService 在私有消息持久化完成后补发离线 ACK
         if (ackOffline && offline && session !== null) session.ackText(id)
       },
@@ -70,6 +71,7 @@ function makeSession(
       onRecall: (id, target) => events.push(`recall:${id}:${target}`),
       onAck: (id) => events.push(`ack:${id}`),
       onReceipt: (id) => events.push(`receipt:${id}`),
+      onReadReceipt: (text) => events.push(`read-receipt:${text}`),
       onProfile: (profile) => events.push(`profile:${profile.userId}`),
       onChangeInfo: (profile) => events.push(`change-info:${profile.userId}`),
       onFileOffer: (offer) => events.push(`file-offer:${offer.fileId}`),
@@ -213,10 +215,28 @@ describe('private session', () => {
     expect(pair.a.sendText(21, '查看后回执')).toBe(true)
     flushAll(pair)
     expect(pair.bEvents).toContain('text:21:查看后回执')
+    expect(pair.bEvents).toContain('receipt-request:21:modern')
     expect(pair.aEvents).toContain('ack:21')
     pair.b.sendReceipt(21)
     flushAll(pair)
     expect(pair.aEvents).toContain('receipt:21')
+  })
+
+  it('acknowledges a modern type 8 read receipt without delivering it as text', () => {
+    const pair = connectPair(() => 0)
+    pair.a.start()
+    flushAll(pair)
+    expect(pair.a.sendText(41, '现代回执')).toBe(true)
+    flushAll(pair)
+    expect(pair.bEvents).toContain('text:41:现代回执')
+    expect(pair.bEvents).toContain('receipt-request:41:modern')
+    const before = pair.bEvents.filter((event) => event.startsWith('text:')).length
+    expect(pair.b.sendReadReceipt(999, '现代回执')).toBe(true)
+    flushAll(pair)
+    expect(pair.aEvents).toContain('read-receipt:现代回执')
+    expect(pair.bEvents).toContain('ack:999')
+    expect(pair.bEvents.filter((event) => event.startsWith('text:')).length).toBe(before)
+    expect(pair.bEvents.some((event) => event.includes('999'))).toBe(true)
   })
 
   it('refuses to send before ready and closes after 120s of silence', () => {

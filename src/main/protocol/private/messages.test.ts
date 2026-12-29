@@ -27,6 +27,7 @@ import {
   sendMsgAckXml,
   sendMsgXml,
   sendWrittingXml,
+  sendReadReceiptXml,
   sendReceiptXml,
   shareDownloadFolderXml,
   shareDownloadFolderRspXml,
@@ -131,10 +132,11 @@ describe('private messages', () => {
     expect(xml).toContain('对方请求撤回一条消息')
   })
 
-  it('builds X_SEND_MSG with the captured JSON shape and requests a read receipt', () => {
+  it('builds X_SEND_MSG with the modern type 1 receipt request', () => {
     const xml = sendMsgXml(7, '你好')
     expect(xml).toContain('<MSG_ID>7</MSG_ID>')
-    expect(xml).toContain('<RECEIPT>1</RECEIPT>')
+    expect(xml).toContain('<RECEIPT>0</RECEIPT>')
+    expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;1&quot;')
     expect(xml).toContain('&quot;app&quot;&nbsp;:&nbsp;&quot;shiyeline&quot;')
     expect(xml).toContain('&quot;v&quot;&nbsp;:&nbsp;&quot;你好&quot;')
     expect(xml).toContain('<MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>')
@@ -144,23 +146,50 @@ describe('private messages', () => {
       text: '你好',
       images: [],
       segments: [{ kind: 'text', text: '你好' }],
-      payloadId: expect.any(String)
+      payloadId: expect.any(String),
+      receiptRequest: 'modern'
     })
   })
 
-  it('keeps the receipt request ahead of MSG and parses the matching 1006 receipt', () => {
+  it('parses legacy RECEIPT=1 requests separately from modern payload type 1', () => {
     const xml = sendMsgXml(11, '查看后请回执')
     expect(xml).toMatch(
-      /<MSG_ID>11<\/MSG_ID><RECEIPT>1<\/RECEIPT><MSG>[\s\S]*<\/MSG><MSG_TIME>0<\/MSG_TIME><OFFLINE>0<\/OFFLINE><HIDE_RECORD>0<\/HIDE_RECORD>/
+      /<MSG_ID>11<\/MSG_ID><RECEIPT>0<\/RECEIPT><MSG>[\s\S]*<\/MSG><MSG_TIME>0<\/MSG_TIME><OFFLINE>0<\/OFFLINE><HIDE_RECORD>0<\/HIDE_RECORD>/
     )
     const sent = parsePrivate(1004, xml)
     expect(sent.kind).toBe('text')
     if (sent.kind !== 'text') throw new Error('发送的 XML 应解析为文字消息')
     expect(sent.msgId).toBe(11)
+    expect(sent.receiptRequest).toBe('modern')
+    const legacy = xml
+      .replace('<RECEIPT>0</RECEIPT>', '<RECEIPT>1</RECEIPT>')
+      .replace(
+        '&quot;type&quot;&nbsp;:&nbsp;&quot;1&quot;',
+        '&quot;type&quot;&nbsp;:&nbsp;&quot;0&quot;'
+      )
+    expect(legacy).toContain('<RECEIPT>1</RECEIPT>')
+    const old = parsePrivate(1004, legacy)
+    expect(old.kind).toBe('text')
+    if (old.kind !== 'text') throw new Error('旧协议 XML 应解析为文字消息')
+    expect(old.receiptRequest).toBe('legacy')
     expect(parsePrivate(1006, sendReceiptXml(sent.msgId))).toEqual({ kind: 'receipt', msgId: 11 })
   })
 
-  it('parses ack and receipt', () => {
+  it('builds and parses a modern type 8 read receipt with the echoed text', () => {
+    const xml = sendReadReceiptXml(31, '查看后请回执')
+    expect(xml).toContain('<MSG_ID>31</MSG_ID>')
+    expect(xml).toContain('<RECEIPT>0</RECEIPT>')
+    expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;8&quot;')
+    expect(xml).toContain('&quot;s&quot;&nbsp;:&nbsp;&quot;10&quot;')
+    expect(xml).toContain('&quot;v&quot;&nbsp;:&nbsp;&quot;查看后请回执&quot;')
+    expect(parsePrivate(1004, xml)).toEqual({
+      kind: 'read-receipt',
+      msgId: 31,
+      text: '查看后请回执'
+    })
+  })
+
+  it('parses ack and legacy receipt', () => {
     expect(parsePrivate(1005, sendMsgAckXml(9))).toEqual({ kind: 'ack', msgId: 9 })
     expect(parsePrivate(1006, sendReceiptXml(9))).toEqual({ kind: 'receipt', msgId: 9 })
   })
@@ -357,7 +386,8 @@ describe('private messages round-trip', () => {
       text,
       images: [],
       segments: [{ kind: 'text', text }],
-      payloadId: expect.any(String)
+      payloadId: expect.any(String),
+      receiptRequest: 'modern'
     })
   })
 
@@ -370,7 +400,8 @@ describe('private messages round-trip', () => {
       text,
       images: [],
       segments: [{ kind: 'text', text }],
-      payloadId: expect.any(String)
+      payloadId: expect.any(String),
+      receiptRequest: 'modern'
     })
   })
 

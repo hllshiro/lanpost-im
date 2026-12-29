@@ -360,6 +360,61 @@ describe('MessageRepository', () => {
     db.close()
   })
 
+  it('matches modern read receipts to the newest active outgoing text', () => {
+    const db = openMemory()
+    const conversations = new ConversationRepository(db)
+    const messages = new MessageRepository(db)
+    const conversation = conversations.ensureDirect('1|a', '甲')
+    const other = conversations.ensureDirect('2|b', '乙')
+    const failed = messages.insertOutgoing(
+      conversation.id,
+      '重复内容',
+      101,
+      'text',
+      '{"nwtPayloadId":"a"}'
+    )
+    messages.setStatus(failed.id, 'failed')
+    const active = messages.insertOutgoing(
+      conversation.id,
+      '重复内容',
+      102,
+      'text',
+      '{"nwtPayloadId":"b"}'
+    )
+    messages.setStatus(active.id, 'delivered')
+    const queued = messages.insertOutgoing(conversation.id, '重复内容', 0)
+    messages.setStatus(queued.id, 'queued')
+    messages.insertOutgoing(conversation.id, '别的内容', 103, 'text', '{"nwtPayloadId":"c"}')
+    messages.insertOutgoing(conversation.id, '重复内容', 104, 'text', '{}')
+    const read = messages.insertOutgoing(
+      conversation.id,
+      '重复内容',
+      105,
+      'text',
+      '{"nwtPayloadId":"d"}'
+    )
+    messages.setStatus(read.id, 'read')
+    const laterActive = messages.insertOutgoing(
+      conversation.id,
+      '重复内容',
+      106,
+      'text',
+      '{"nwtPayloadId":"e"}'
+    )
+    messages.insertOutgoing(other.id, '重复内容', 107, 'text', '{"nwtPayloadId":"f"}')
+
+    expect(messages.findUnreadOutgoingPrivateText(conversation.id, '重复内容')?.id).toBe(
+      laterActive.id
+    )
+    messages.setStatus(laterActive.id, 'read')
+    expect(messages.findUnreadOutgoingPrivateText(conversation.id, '重复内容')?.id).toBe(active.id)
+    messages.setStatus(active.id, 'read')
+    expect(messages.findUnreadOutgoingPrivateText(conversation.id, '重复内容')?.id).toBe(failed.id)
+    expect(messages.findUnreadOutgoingPrivateText(conversation.id, '不存在')).toBeNull()
+    expect(messages.findUnreadOutgoingPrivateText(other.id, '重复内容')?.remoteSeq).toBe(107)
+    db.close()
+  })
+
   it('returns only queued outgoing messages in the original order', () => {
     const db = openMemory()
     const conversations = new ConversationRepository(db)

@@ -62,7 +62,11 @@ import { IPC } from '../shared/ipc'
 import type { RpcSettings, Settings } from '../shared/settings'
 import type { GatewayStatus } from '../shared/ipc'
 import { cardPayloadJson, createPayloadId, messagePayloadJson } from './protocol/private/messages'
-import type { PrivateFileOffer, PrivateImageRef } from './protocol/private/messages'
+import type {
+  PrivateFileOffer,
+  PrivateImageRef,
+  ReadReceiptKind
+} from './protocol/private/messages'
 import type {
   PrivateCardNode,
   PrivateContentSegment,
@@ -72,7 +76,12 @@ import type {
   PrivateProfile,
   RemoteProfile
 } from './protocol/private/messages'
-import { nextPrivateSeq, outstandingToFail, receiptsToSend } from './protocol/private/route'
+import {
+  nextPrivateSeq,
+  outstandingToFail,
+  receiptRequestOf,
+  receiptsToSend
+} from './protocol/private/route'
 import { PrivateService } from './protocol/private/service'
 import type { SessionState } from './protocol/private/session'
 import { fileTimeFromMs } from './protocol/private/messages'
@@ -576,8 +585,17 @@ export class AppService {
         broadcastIntervalMs: settings.network.broadcastInterval * 1000,
         seeds: privateSeeds(settings),
         callbacks: {
-          onText: (ip, msgId, text, images, segments, payloadId, offline) =>
-            this.handlePrivateText(ip, msgId, text, images, segments, payloadId, offline),
+          onText: (ip, msgId, text, images, segments, payloadId, offline, receiptRequest) =>
+            this.handlePrivateText(
+              ip,
+              msgId,
+              text,
+              images,
+              segments,
+              payloadId,
+              offline,
+              receiptRequest
+            ),
           onUnsupported: (ip, msgId) => logStartup(`私有通道收到暂不支持的消息 ${msgId}（${ip}）`),
           onTyping: (ip, type) => this.handlePrivateTyping(ip, type),
           onOfflineSendCompleted: (ip, type) =>
@@ -595,6 +613,7 @@ export class AppService {
             this.privateOutstanding.delete(msgId)
             this.handlePrivateStatus(ip, msgId, 'read')
           },
+          onReadReceipt: (ip, text) => this.handlePrivateReadReceipt(ip, text),
           onProfile: (ip, remote, filePort, _reversePort, folderPort, folderReversePort) => {
             this.upsertPrivatePeer(ip, remote)
             // 对端可能先探测“同号文件端口”再决定是否发图，握手后就把它的端口号也监听起来
@@ -2641,8 +2660,19 @@ export class AppService {
       messageId,
       this.privateReceipts
     )) {
-      privateService.sendReceipt(peer.ip, row.remoteSeq)
-      this.privateReceipts.add(row.id)
+      const request = receiptRequestOf(row.meta)
+      let sent = false
+      if (request === 'legacy') {
+        sent = privateService.sendReceipt(peer.ip, row.remoteSeq)
+      } else if (request === 'modern') {
+        sent = privateService.sendReadReceipt(
+          peer.ip,
+          this.allocatePrivateSeq(),
+          row.text,
+          createPayloadId()
+        )
+      }
+      if (sent) this.privateReceipts.add(row.id)
     }
   }
 
@@ -4939,14 +4969,44 @@ export class AppService {
         "SELECT id, status FROM messages WHERE conversation_id = ? AND direction = 'out' AND remote_seq = ? ORDER BY id DESC LIMIT 1"
       )
       .get(conversationId, seq) as { id: number; status: string } | undefined
-    if (row === undefined || row.status === status || row.status === 'read') {
+    if (row === undefined) {
       return
     }
-    this.repos.messages.setStatus(row.id, status)
-    const message = this.repos.messages.getMessage(row.id)
-    if (message !== null) {
-      this.emit({ type: 'message', message })
+    this.updatePrivateMessageStatusById(row.id, status)
+  }
+
+  private updatePrivateMessageStatusById(
+    id: number,
+    status: 'delivered' | 'read' | 'failed'
+  ): void {
+    const message = this.repos.messages.getMessage(id)
+    if (message === null || message.status === status || message.status === 'read') {
+      return
     }
+    this.repos.messages.setStatus(id, status)
+    const updated = this.repos.messages.getMessage(id)
+    if (updated !== null) {
+      this.emit({ type: 'message', message: updated })
+    }
+  }
+
+  private handlePrivateReadReceipt(ip: string, text: string): void {
+    debugLog('message', '收到已读回执', { ip, textLength: text.length })
+    const peerKey = this.registry.peerKeyForIp(ip)
+    if (peerKey === null) {
+      logStartup(`忽略来自 ${ip} 的已读回执：没有对应的联系人`)
+      return
+    }
+    const message = this.repos.messages.findUnreadOutgoingPrivateText(
+      directConversationId(peerKey),
+      text
+    )
+    if (message !== null) {
+      this.privateOutstanding.delete(message.remoteSeq)
+      this.updatePrivateMessageStatusById(message.id, 'read')
+      return
+    }
+    logStartup(`收到来自 ${ip} 的已读回执，没有找到对应的待确认文字消息`)
   }
 
   private handlePrivateText(
@@ -4956,7 +5016,8 @@ export class AppService {
     images: PrivateImageRef[],
     segments: PrivateContentSegment[],
     payloadId: string,
-    offline: boolean
+    offline: boolean,
+    receiptRequest?: ReadReceiptKind
   ): void {
     debugLog('message', '收到私有消息', {
       ip,
@@ -4965,7 +5026,8 @@ export class AppService {
       images: images.length,
       segments: segments.length,
       payloadId,
-      offline
+      offline,
+      receiptRequest
     })
     const peerKey = this.registry.peerKeyForIp(ip)
     if (peerKey === null) {
@@ -4982,6 +5044,7 @@ export class AppService {
     }
     if (stickers.length > 0) metaRecord.sticker = stickers[0].value
     if (segments.length > 0) metaRecord.segments = segments
+    if (receiptRequest !== undefined) metaRecord.receiptRequest = receiptRequest
     const meta = JSON.stringify(metaRecord)
     const body = text === '' && stickers.length > 0 ? '[表情]' : text
     const message = this.privateInbox.receive({

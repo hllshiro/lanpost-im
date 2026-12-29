@@ -412,7 +412,7 @@
 | 成员发现、在线状态、上线/下线 | **私有 9011 UDP 通告 + 9012 ENet 会话** | 判据 B；`IDS_ONLINE_NUM_FORMAT`（24）、`IDS_NOTIFY_ONLINE/OFFLINE`（262/263）需要有状态通道；`IDS_AUTO_REFRESH_INTERVAL`（875）对应周期通告 |
 | 文字消息、字体、链接、文本内图片、表情 | **私有通道 XML（1004 X_SEND_MSG）** | 判据 A（字体/表情/图片不支持 IPMSG）；仓储文档实测 `dt[]` 节点含 `txt`/`lnk`/`img`/`file`，字体在 `ft` 字段 |
 | emoji（Unicode 字符） | 待验证：随文字同一通道，纯编码问题 | 资源内只有图片表情，无 emoji 选择器；`CAPUTF8OPT` 相关结论需另证 |
-| 已读回执 | **私有通道（1006 X_SEND_RECEIPT）** | `IDS_MSG_NEED_RECEIPT`（1035）逐条开关；仓储文档已实测 1006 与 `<MSG_ID>` |
+| 已读回执 | **私有通道（现代 1004 内层 `type=1` / `type=8`，旧式 1006 X_SEND_RECEIPT）** | `IDS_MSG_NEED_RECEIPT`（1035）逐条开关；现代回执回显原文字并用新消息号，旧式 1006 带原消息 `<MSG_ID>` |
 | 送达确认 / 发送失败 | **私有通道（1005 X_SEND_MSG_ACK）** | `IDS_CHATDLG_SEND_MSG_LOST_BEGIN`（235）；仓储文档实测 1005 |
 | 正在输入 | **私有通道（1008 X_SEND_WRITTING）** | `IDS_CHATDLG_WRITING`（234）；仓储文档实测 1008，本客户端当前只记日志 |
 | 密聊（不入库） | **私有通道，靠能力位协商** | `IDS_HIDE_RECORD_NOT_SUPPORT_TIPS`（478）说明需对端支持；仓储文档实测 `HIDE_RECORD=1` 能力位 |

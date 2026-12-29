@@ -590,6 +590,22 @@ export class MessageRepository {
     return rows.map(mapMessage)
   }
 
+  // 现代内网通已读回执只回显原文字：优先确认最近发送且仍在等待确认的私聊文字
+  findUnreadOutgoingPrivateText(conversationId: string, text: string): MessageInfo | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM messages
+         WHERE conversation_id = ? AND direction = 'out' AND kind = 'text' AND text = ?
+           AND remote_seq > 0
+           AND status IN ('sending', 'delivered', 'failed', 'sent')
+           AND meta LIKE '%"nwtPayloadId":"%'
+         ORDER BY CASE WHEN status = 'failed' THEN 1 ELSE 0 END, id DESC
+         LIMIT 1`
+      )
+      .get(conversationId, text) as unknown as MessageRow | undefined
+    return row === undefined ? null : mapMessage(row)
+  }
+
   listAll(conversationId: string): MessageInfo[] {
     const rows = this.db
       .prepare('SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at, id')

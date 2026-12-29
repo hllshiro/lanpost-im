@@ -59,6 +59,7 @@ import {
   sendFolderXml,
   sendMsgAckXml,
   sendMsgXml,
+  sendReadReceiptXml,
   sendReceiptXml
 } from './messages'
 import type {
@@ -67,6 +68,7 @@ import type {
   PrivateFileOffer,
   PrivateFolderOffer,
   PrivateGroupFileRef,
+  ReadReceiptKind,
   PrivateGroupInfo,
   PrivateGroupMember,
   PrivateImageRef,
@@ -136,7 +138,8 @@ export interface SessionCallbacks {
     images: PrivateImageRef[],
     segments: PrivateContentSegment[],
     payloadId: string,
-    offline: boolean
+    offline: boolean,
+    receiptRequest?: ReadReceiptKind
   ): void
   onUnsupported(msgId: number): void
   onTyping(type: number): void
@@ -145,6 +148,7 @@ export interface SessionCallbacks {
   onRecall(msgId: number, targetId: string): void
   onAck(msgId: number): void
   onReceipt(msgId: number): void
+  onReadReceipt(text: string): void
   onProfile(
     profile: RemoteProfile,
     filePort: number,
@@ -421,12 +425,20 @@ export class PrivateSession {
     return true
   }
 
-  sendReceipt(msgId: number): void {
+  sendReceipt(msgId: number): boolean {
     if (this.currentState !== 'ready') {
       this.callbacks.onLog(`私有会话 ${this.remoteLabel} 未就绪，无法发送已读回执 ${msgId}`)
-      return
+      return false
     }
     this.sendFrame(CMD_SEND_RECEIPT, sendReceiptXml(msgId))
+    return true
+  }
+
+  sendReadReceipt(msgId: number, text: string, payloadId?: string): boolean {
+    if (this.currentState !== 'ready' || this.reliable === null) return false
+    // 回执使用独立消息号，不能登记到 messageSeqs，否则 ENet 丢弃会把它当成普通消息失败
+    this.reliable.send(encodeFrame(CMD_SEND_MSG, sendReadReceiptXml(msgId, text, payloadId)))
+    return true
   }
 
   // 文件邀请必须确认已交给 ENet，失败时上层不能进入发送流程
@@ -899,7 +911,8 @@ export class PrivateSession {
           incoming.images,
           incoming.segments,
           incoming.payloadId,
-          incoming.offline === true
+          incoming.offline === true,
+          incoming.receiptRequest
         )
         return
       case 'text-unsupported':
@@ -925,6 +938,10 @@ export class PrivateSession {
         return
       case 'receipt':
         this.callbacks.onReceipt(incoming.msgId)
+        return
+      case 'read-receipt':
+        this.sendFrame(CMD_SEND_MSG_ACK, sendMsgAckXml(incoming.msgId))
+        this.callbacks.onReadReceipt(incoming.text)
         return
       case 'change-info':
         this.callbacks.onChangeInfo(incoming.profile)

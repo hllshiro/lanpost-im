@@ -9,7 +9,7 @@
 | 上线、下线、联系人发现 | 可用                  | 可用                | 9011/UDP type 1 通告、type 2 应答；ENet 心跳 1016，120 秒无入站关闭                                                                |
 | 分组、昵称、状态、签名 | 可用                  | 可用                | 握手 `X_HANDSHARK` 与 `X_CHANGE_INFO` / `X_CHANGE_STATUS` / `X_CHANGE_SIGN`                                                         |
 | 文字消息               | 可用                  | 可用                | `X_SEND_MSG(1004)`；收到后回 1005                                                                                                  |
-| 文字送达确认           | 可用                  | 可用                | `X_SEND_MSG_ACK(1005)`；已读回执 `X_SEND_RECEIPT(1006)`                                                                            |
+| 文字送达确认           | 可用                  | 可用                | 送达 `X_SEND_MSG_ACK(1005)`；现代已读回执为 `1004 type=8` 回显原文字，旧式兼容 `X_SEND_RECEIPT(1006)`                              |
 | 文件邀请               | 可用                  | 可用                | `X_SEND_FILE(1009)`，`TASK_ID` 是十进制数字                                                                                        |
 | 文件拉取               | 可用                  | 可用                | 私有 TCP 文件通道（proto=1，HELLO/ACK/PATH/DATA），端口来自 `X_HANDSHARK` 的 `FILE_TRAN_TCP_PORT`，默认 9013                         |
 | 文件拒绝/取消          | 未实现                | 未实现              | `X_OPERATE_*` 的取消/拒绝 `OP` 取值尚未还原，当前只处理 `OP=2`（接受/开始）                                                        |

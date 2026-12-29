@@ -12,6 +12,7 @@ import type {
   PrivateGroupMember,
   PrivateImageRef,
   PrivateProfile,
+  ReadReceiptKind,
   RemoteProfile
 } from './messages'
 import { PrivateSession, type SessionCallbacks, type SessionState } from './session'
@@ -50,7 +51,8 @@ export interface PrivateServiceOptions {
       images: PrivateImageRef[],
       segments: PrivateContentSegment[],
       payloadId: string,
-      offline: boolean
+      offline: boolean,
+      receiptRequest?: ReadReceiptKind
     ): void
     onUnsupported(ip: string, msgId: number): void
     // 正在输入：type=0 表示开始输入，对端负责超时收起
@@ -63,6 +65,7 @@ export interface PrivateServiceOptions {
     onRecall(ip: string, msgId: number, targetId: string): void
     onAck(ip: string, msgId: number): void
     onReceipt(ip: string, msgId: number): void
+    onReadReceipt(ip: string, text: string): void
     // 对端的 X_HANDSHARK 解析出新资料时触发，与状态推进无关
     onProfile(
       ip: string,
@@ -493,13 +496,22 @@ export class PrivateService {
     return session
   }
 
-  sendReceipt(ip: string, msgId: number): void {
+  sendReceipt(ip: string, msgId: number): boolean {
     const session = this.sessions.get(ip)
     if (session === undefined) {
       this.log(`没有到 ${ip} 的私有会话，无法发送已读回执 ${msgId}`)
-      return
+      return false
     }
-    session.sendReceipt(msgId)
+    return session.sendReceipt(msgId)
+  }
+
+  sendReadReceipt(ip: string, msgId: number, text: string, payloadId?: string): boolean {
+    const session = this.sessions.get(ip)
+    if (session === undefined) {
+      this.log(`没有到 ${ip} 的私有会话，无法发送已读回执 ${msgId}`)
+      return false
+    }
+    return session.sendReadReceipt(msgId, text, payloadId)
   }
 
   sendFileOffer(
@@ -881,8 +893,17 @@ export class PrivateService {
     }
     let session: PrivateSession
     const callbacks: SessionCallbacks = {
-      onText: (msgId, text, images, segments, payloadId, offline) =>
-        this.options.callbacks.onText(ip, msgId, text, images, segments, payloadId, offline),
+      onText: (msgId, text, images, segments, payloadId, offline, receiptRequest) =>
+        this.options.callbacks.onText(
+          ip,
+          msgId,
+          text,
+          images,
+          segments,
+          payloadId,
+          offline,
+          receiptRequest
+        ),
       onUnsupported: (msgId) => this.options.callbacks.onUnsupported(ip, msgId),
       onTyping: (type) => this.options.callbacks.onTyping(ip, type),
       onOfflineSendCompleted: (type) => this.options.callbacks.onOfflineSendCompleted?.(ip, type),
@@ -890,6 +911,7 @@ export class PrivateService {
       onRecall: (msgId, targetId) => this.options.callbacks.onRecall(ip, msgId, targetId),
       onAck: (msgId) => this.options.callbacks.onAck(ip, msgId),
       onReceipt: (msgId) => this.options.callbacks.onReceipt(ip, msgId),
+      onReadReceipt: (text) => this.options.callbacks.onReadReceipt(ip, text),
       onProfile: (profile, filePort, reversePort, folderPort, folderReversePort) => {
         this.peerProfiles.set(ip, profile)
         if (filePort > 0) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MessageInfo } from '../../../shared/domain'
-import { nextPrivateSeq, outstandingToFail, receiptsToSend } from './route'
+import { nextPrivateSeq, outstandingToFail, receiptRequestOf, receiptsToSend } from './route'
 
 function message(overrides: Partial<MessageInfo> = {}): MessageInfo {
   return {
@@ -27,15 +27,28 @@ describe('private route helpers', () => {
 
   it('selects receipts below the watermark that were not sent yet', () => {
     const rows = [
-      message({ id: 1, remoteSeq: 100 }),
-      message({ id: 2, remoteSeq: 200 }),
+      message({
+        id: 1,
+        remoteSeq: 100,
+        meta: '{"source":"private","receiptRequest":"modern"}'
+      }),
+      message({
+        id: 2,
+        remoteSeq: 200,
+        meta: '{"source":"private","receiptRequest":"legacy"}'
+      }),
       message({ id: 3, remoteSeq: 300 })
     ]
     expect(receiptsToSend(rows, 2, new Set()).map((row) => row.id)).toEqual([1, 2])
-    expect(receiptsToSend(rows, 3, new Set([1])).map((row) => row.id)).toEqual([2, 3])
+    expect(receiptsToSend(rows, 3, new Set([1])).map((row) => row.id)).toEqual([2])
     expect(receiptsToSend(rows, 0, new Set())).toEqual([])
-    expect(receiptsToSend(rows, 2, new Set([1, 2]))).toEqual([])
+    expect(receiptsToSend(rows, 3, new Set([1, 2]))).toEqual([])
     expect(receiptsToSend([], 5, new Set())).toEqual([])
+    expect(receiptRequestOf(rows[0].meta)).toBe('modern')
+    expect(receiptRequestOf(rows[1].meta)).toBe('legacy')
+    expect(receiptRequestOf(rows[2].meta)).toBeNull()
+    expect(receiptRequestOf('not json')).toBeNull()
+    expect(receiptRequestOf('{"receiptRequest":"unknown"}')).toBeNull()
   })
 
   it('fails only the sends that passed the deadline', () => {
