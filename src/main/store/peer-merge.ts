@@ -185,10 +185,20 @@ function mergePeerRow(db: DatabaseSync, target: PeerRow, origin: PeerRow): void 
 }
 
 function moveAvatar(db: DatabaseSync, targetKey: string, originKey: string): void {
+  const origin = db
+    .prepare('SELECT avatar_md5 FROM peer_avatars WHERE peer_key = ?')
+    .get(originKey) as { avatar_md5: string } | undefined
+  if (origin === undefined) return
   const target = db
     .prepare('SELECT avatar_md5 FROM peer_avatars WHERE peer_key = ?')
     .get(targetKey) as { avatar_md5: string } | undefined
-  if (target === undefined || target.avatar_md5 === '') {
+  if (target === undefined) {
+    db.prepare('UPDATE peer_avatars SET peer_key = ? WHERE peer_key = ?').run(targetKey, originKey)
+    return
+  }
+  if (target.avatar_md5 === '') {
+    // 主联系人只有空头像记录时先移除，再保留被合并联系人已有的头像
+    db.prepare('DELETE FROM peer_avatars WHERE peer_key = ?').run(targetKey)
     db.prepare('UPDATE peer_avatars SET peer_key = ? WHERE peer_key = ?').run(targetKey, originKey)
     return
   }

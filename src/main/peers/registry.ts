@@ -1,5 +1,12 @@
 import type { PeerInfo } from '../../shared/domain'
 
+// 原生客户端状态 3 为“离开/开会”，本端界面只有在线、忙碌、离开三种
+export function normalizePeerStatus(status: number): number | null {
+  if (status === 0 || status === 1) return status
+  if (status === 2 || status === 3) return 2
+  return null
+}
+
 export interface PrivatePeerInput {
   ip: string
   userId: string
@@ -145,7 +152,7 @@ export class PeerRegistry {
     peer.corporation = input.corporation
     peer.department = input.department
     peer.sign = input.sign
-    peer.status = input.status
+    peer.status = normalizePeerStatus(input.status) ?? peer.status
     peer.online = input.online
     peer.ready = input.online
     peer.lastSeen = now
@@ -202,6 +209,17 @@ export class PeerRegistry {
     peer.online = true
     peer.ready = true
     if (!wasOnline) this.emit()
+  }
+
+  setPrivatePeerStatus(ip: string, status: number): void {
+    const normalized = normalizePeerStatus(status)
+    if (normalized === null) return
+    const key = this.ipIndex.get(ip)
+    if (key === undefined) return
+    const peer = this.peers.get(key)
+    if (peer === undefined || peer.status === normalized) return
+    peer.status = normalized
+    this.emit()
   }
 
   // 只是收到发现通告：只更新在线与活跃时间，不把会话标记成就绪

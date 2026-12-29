@@ -169,4 +169,34 @@ describe('mergePeers', () => {
     expect(() => mergePeers(db, TARGET, [])).toThrow('请选择要并入的联系人')
     db.close()
   })
+
+  it('目标只有空头像记录时保留来源头像', () => {
+    const db = openDatabase(':memory:')
+    const repos = createRepositories(db)
+    seedPeer(db, TARGET, '目标')
+    seedPeer(db, ORIGIN, '来源')
+    repos.peers.setAvatar(TARGET, 0, '')
+    repos.peers.setAvatar(ORIGIN, 7, 'origin-md5')
+
+    expect(() => mergePeers(db, TARGET, [ORIGIN])).not.toThrow()
+
+    expect(repos.peers.get(TARGET)?.avatarMd5).toBe('origin-md5')
+    expect(repos.peers.get(ORIGIN)).toBeNull()
+    db.close()
+  })
+
+  it('目标已有头像时删除来源头像记录', () => {
+    const db = openDatabase(':memory:')
+    const repos = createRepositories(db)
+    seedPeer(db, TARGET, '目标')
+    seedPeer(db, ORIGIN, '来源')
+    repos.peers.setAvatar(TARGET, 5, 'target-md5')
+    repos.peers.setAvatar(ORIGIN, 7, 'origin-md5')
+
+    expect(() => mergePeers(db, TARGET, [ORIGIN])).not.toThrow()
+
+    expect(repos.peers.get(TARGET)?.avatarMd5).toBe('target-md5')
+    expect(db.prepare('SELECT COUNT(*) AS n FROM peer_avatars').get()).toEqual({ n: 1 })
+    db.close()
+  })
 })

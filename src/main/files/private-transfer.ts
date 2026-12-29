@@ -577,7 +577,7 @@ export class PrivateFileTransfer {
           return
         }
         this.log(
-          `未知文件 ${parsed.fileId} 的握手（${socket.remoteAddress ?? '?'}:${socket.remotePort ?? 0} -> 本机 ${socket.localPort ?? 0}）：${first.body.toString('hex').slice(0, 800)}`
+          `未知文件 ${parsed.fileId} 的握手（${socket.remoteAddress ?? '?'}:${socket.remotePort ?? 0} -> 本机 ${socket.localPort ?? 0}），载荷 ${first.body.length} 字节`
         )
         throw new Error(`私有文件通道收到未知文件 ${parsed.fileId} 的握手`)
       }

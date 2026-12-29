@@ -92,6 +92,18 @@ describe('enet codec', () => {
     expect(command.payload.readUInt32BE(0)).toBe(0x1234)
   })
 
+  it('decodes a disconnect command with the reliable flag', () => {
+    const payload = Buffer.alloc(4)
+    payload.writeUInt32BE(0x1234, 0)
+    const raw = encodeDatagram(1, 7, [
+      { command: ENET_CMD_DISCONNECT | 0x40, channelId: 0xff, reliableSeq: 0, payload }
+    ])
+    const datagram = decodeDatagram(raw)
+    expect(datagram.commands).toHaveLength(1)
+    expect(datagram.commands[0]!.command).toBe(0x44)
+    expect(datagram.commands[0]!.payload.readUInt32BE(0)).toBe(0x1234)
+  })
+
   it('decodes the captured ACK + PING datagram', () => {
     const d = decodeDatagram(Buffer.from('8001d09501ff00010001ca1b85ff0002', 'hex'))
     expect(d.peerId).toBe(1)

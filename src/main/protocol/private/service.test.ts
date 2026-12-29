@@ -507,8 +507,9 @@ describe('private service', () => {
     expect(b.isReady('127.0.0.2')).toBe(true)
   })
 
-  it('reports the profile even when X_READY arrives before X_HANDSHARK', async () => {
+  it('merges the X_READY user id into a profile that arrives after it', async () => {
     const peer = await fakePeer()
+    const peerUserId = '22222222222222222222222222222222'
     const profiles: Array<[string, string]> = []
     const texts: Array<[string, number, string]> = []
     const service = new PrivateService(
@@ -529,7 +530,7 @@ describe('private service', () => {
     await waitFor(() => (peer.received.length >= 2 ? true : null))
     acknowledgePending(peer, service.localEnetPort, sessionId)
     peer.socket.send(
-      reliableDatagram(1, 1018, readyXml('peer'), sessionId),
+      reliableDatagram(1, 1018, readyXml(peerUserId), sessionId),
       service.localEnetPort,
       '127.0.0.1'
     )
@@ -546,7 +547,7 @@ describe('private service', () => {
       '127.0.0.1'
     )
     await waitFor(() => (texts.length > 0 ? texts : null))
-    expect(profiles).toEqual([['127.0.0.1', 'peer-user']])
+    expect(profiles).toEqual([['127.0.0.1', peerUserId]])
     expect(texts).toEqual([['127.0.0.1', 77, '先到的手势资料']])
     acknowledgePending(peer, service.localEnetPort, sessionId)
   })

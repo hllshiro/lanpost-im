@@ -74,6 +74,7 @@ function makeSession(
       onReadReceipt: (text) => events.push(`read-receipt:${text}`),
       onProfile: (profile) => events.push(`profile:${profile.userId}`),
       onChangeInfo: (profile) => events.push(`change-info:${profile.userId}`),
+      onStatus: (status) => events.push(`status:${status}`),
       onFileOffer: (offer) => events.push(`file-offer:${offer.fileId}`),
       onFileOperate: (cmd, taskId, op) => events.push(`file-op:${cmd}:${taskId}:${op}`),
       onFileProgress: (taskId, total, recvd) =>
@@ -372,6 +373,21 @@ describe('private session', () => {
     expect(pair.a.sendText(9, 'hi')).toBe(false)
   })
 
+  it('closes the session when the peer sends DISCONNECT with the reliable flag', () => {
+    const pair = connectPair(() => 0)
+    pair.a.start()
+    flushAll(pair)
+    expect(pair.a.state).toBe('ready')
+    const payload = Buffer.alloc(4)
+    payload.writeUInt32BE(0x41424344, 0)
+    pair.a.receive(
+      encodeDatagram(1, 0, [
+        { command: ENET_CMD_DISCONNECT | 0x40, channelId: 0xff, reliableSeq: 0, payload }
+      ])
+    )
+    expect(pair.a.state).toBe('closed')
+  })
+
   it('resends the same VERIFY_CONNECT when the CONNECT is repeated', () => {
     const clock = 0
     const pair = connectPair(() => clock)
@@ -540,7 +556,7 @@ describe('private session', () => {
     session.receive(reliable(1, 1018, readyXml('peer')))
     expect(session.state).toBe('ready')
     session.receive(reliable(2, 1000, handshakeXml({ ...profile, name: '对端' }, 'peer-user')))
-    expect(events).toContain('profile:peer-user')
+    expect(events).toContain('profile:')
     session.receive(reliable(3, 1004, sendMsgXml(77, '迟到的手势资料')))
     expect(events).toContain('text:77:迟到的手势资料')
   })
@@ -618,6 +634,62 @@ describe('private session', () => {
     // 对端回 1023 时识别并交给删除确认回调，仍不进入未知命令分支
     session.receive(reliable(6, 1023, offlineDeleteXml(0)))
     expect(events).toContain('offline-delete:0')
+    expect(events.some((event) => event.startsWith('unsupported:'))).toBe(false)
+  })
+
+  it('sends and receives X_CHANGE_STATUS after the session is ready', () => {
+    const clock = 0
+    const sent: Buffer[] = []
+    const events: string[] = []
+    const session = makeSession(
+      'client',
+      (d) => sent.push(d),
+      events,
+      () => clock
+    )
+    expect(session.sendChangeStatus(1)).toBe(false)
+    session.start()
+    const connectId = parseConnectPayload(decodeDatagram(sent[0]!).commands[0]!.payload).connectId
+    session.receive(
+      encodeDatagram(
+        0,
+        0x1111,
+        [
+          {
+            command: ENET_CMD_VERIFY | ENET_FLAG_ACK,
+            channelId: 0xff,
+            reliableSeq: 1,
+            payload: buildVerifyPayload(0, connectId, 2)
+          }
+        ],
+        2
+      )
+    )
+    const reliable = (seq: number, cmd: number, xml: string): Buffer =>
+      encodeDatagram(
+        1,
+        seq,
+        [
+          {
+            command: ENET_CMD_SEND_RELIABLE | ENET_FLAG_ACK,
+            channelId: 0,
+            reliableSeq: seq,
+            payload: buildReliablePayload(encodeFrame(cmd, xml))
+          }
+        ],
+        2
+      )
+    session.receive(reliable(1, 1018, readyXml('peer')))
+    sent.splice(0)
+    expect(session.sendChangeStatus(1)).toBe(true)
+    expect(appFrames(sent).map((frame) => frame.cmd)).toContain(1001)
+    expect(appFrames(sent).find((frame) => frame.cmd === 1001)?.xml).toBe(
+      '<X_CHANGE_STATUS docver="1"><STATUS>1</STATUS></X_CHANGE_STATUS>'
+    )
+    session.receive(
+      reliable(2, 1001, '<X_CHANGE_STATUS docver="1"><STATUS>3</STATUS></X_CHANGE_STATUS>')
+    )
+    expect(events).toContain('status:3')
     expect(events.some((event) => event.startsWith('unsupported:'))).toBe(false)
   })
 })

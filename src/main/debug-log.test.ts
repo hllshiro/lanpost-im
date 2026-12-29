@@ -85,4 +85,20 @@ describe('debug log', () => {
     expect(files).toHaveLength(20)
     expect(files).not.toContain('debug-20260101-000000.log')
   })
+
+  it('redacts message bodies and XML while keeping diagnostic fields', () => {
+    const dir = tempDir()
+    configureDebugLog({ enabled: true, dir })
+    debugLog('protocol', '收到未知消息', {
+      ip: '10.0.0.1',
+      xml: '<X_SECRET>机密内容</X_SECRET>',
+      nested: { text: '私密聊天正文', raw: '原始二进制内容' }
+    })
+    const text = readFileSync(debugLogFile(), 'utf8')
+    expect(text).toContain('"ip":"10.0.0.1"')
+    expect(text).toContain('已脱敏')
+    expect(text).not.toContain('机密内容')
+    expect(text).not.toContain('私密聊天正文')
+    expect(text).not.toContain('原始二进制内容')
+  })
 })

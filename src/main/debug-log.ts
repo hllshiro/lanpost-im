@@ -34,7 +34,25 @@ function stampOf(date: Date): string {
   )
 }
 
-function safeValue(_key: string, value: unknown): unknown {
+const REDACTED_KEYS = new Set([
+  'xml',
+  'rawXml',
+  'raw',
+  'body',
+  'text',
+  'plaintext',
+  'html',
+  'content',
+  'segments',
+  'images',
+  'base64'
+])
+
+function safeValue(key: string, value: unknown): unknown {
+  if (REDACTED_KEYS.has(key)) {
+    if (typeof value === 'string') return `<已脱敏 ${value.length} 字符>`
+    return '<已脱敏>'
+  }
   if (value instanceof Error) {
     return { name: value.name, message: value.message, stack: value.stack }
   }

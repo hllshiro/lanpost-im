@@ -7,6 +7,7 @@ import {
   ENET_CMD_PING,
   ENET_CMD_VERIFY,
   ENET_FLAG_ACK,
+  COMMAND_MASK,
   ReliableEnd,
   buildConnectPayload,
   buildVerifyPayload,
@@ -19,6 +20,7 @@ import { decodeFrame, encodeFrame } from './frame'
 import { isPrivateUserId } from '../../../shared/private-id'
 import {
   changeInfoXml,
+  changeStatusXml,
   recallMsgXml,
   sendWrittingXml,
   handshakeXml,
@@ -78,6 +80,7 @@ import type {
 
 const CMD_HELLO = 4
 const CMD_HANDSHAKE = 1000
+const CMD_CHANGE_STATUS = 1001
 const CMD_CHANGE_INFO = 1003
 const CMD_SEND_MSG = 1004
 const CMD_SEND_WRITTING = 1008
@@ -110,7 +113,6 @@ const CMD_SHARE_DOWNLOAD_FOLDER = 5006
 const CMD_SHARE_DOWNLOAD_FOLDER_RSP = 5007
 const CMD_REMIND_FILE = 1025
 
-const COMMAND_MASK = 0x7f
 const FRAME_HEADER_SIZE = 8
 const ACK_PAYLOAD_SIZE = 4
 const CONNECT_HEADER_PEER_ID = 0x0fff
@@ -196,6 +198,7 @@ export interface SessionCallbacks {
   onReady(userId: string): void
   // 对端改了资料或头像：整份 X_CHANGE_INFO
   onChangeInfo(profile: RemoteProfile): void
+  onStatus(status: number): void
   // 已经交给 ENet 的消息重传耗尽，本条消息没有送达
   onSendFailed(msgId: number): void
   onState(state: SessionState): void
@@ -424,6 +427,12 @@ export class PrivateSession {
   sendChangeInfo(profile: PrivateProfile): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
     this.reliable.send(encodeFrame(CMD_CHANGE_INFO, changeInfoXml(profile, this.identity.userId)))
+    return true
+  }
+
+  sendChangeStatus(status: number): boolean {
+    if (this.currentState !== 'ready' || this.reliable === null) return false
+    this.reliable.send(encodeFrame(CMD_CHANGE_STATUS, changeStatusXml(status)))
     return true
   }
 
@@ -899,7 +908,7 @@ export class PrivateSession {
     }
     // 群里的文件走“离线文件”节点，研究阶段先把原文打出来
     if (cmd === 3011 && xml.includes('file2')) {
-      this.callbacks.onLog(`私有群文件消息原文 ${xml.slice(0, 4000)}`)
+      this.callbacks.onLog(`私有群文件消息负载 ${xml.length} 字节`)
     }
     const incoming = parsePrivate(cmd, xml)
     switch (incoming.kind) {
@@ -947,6 +956,9 @@ export class PrivateSession {
         return
       case 'change-info':
         this.callbacks.onChangeInfo(incoming.profile)
+        return
+      case 'change-status':
+        this.callbacks.onStatus(incoming.status)
         return
       case 'handshake':
         this.callbacks.onProfile(
@@ -1060,9 +1072,7 @@ export class PrivateSession {
         }
         if (incoming.userId !== '' && !isPrivateUserId(incoming.userId)) {
           // 下次排查握手异常时保留原始 X_READY，便于确认是版本差异还是解密失败
-          this.callbacks.onLog(
-            `X_READY 用户号异常（${incoming.userId.length} 字节），原文 ${xml.slice(0, 300)}`
-          )
+          this.callbacks.onLog(`X_READY 用户号异常（${incoming.userId.length} 字节）`)
         }
         this.callbacks.onReady(incoming.userId)
         return
@@ -1074,7 +1084,7 @@ export class PrivateSession {
         return
       default:
         this.callbacks.onLog(
-          `私有会话 ${this.remoteLabel} 忽略命令 ${incoming.cmd}：${xml.slice(0, 4000)}`
+          `私有会话 ${this.remoteLabel} 忽略命令 ${incoming.cmd}（${xml.length} 字节）`
         )
     }
   }

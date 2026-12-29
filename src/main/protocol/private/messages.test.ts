@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   changeInfoXml,
+  changeStatusXml,
   fileTimeFromMs,
   groupDismissXml,
   groupKickXml,
@@ -313,12 +314,43 @@ describe('private messages round-trip', () => {
     expect(xml).toContain(`<CORP_ID>${userId}</CORP_ID>`)
     expect(parsePrivate(1000, xml)).toEqual({
       kind: 'handshake',
-      profile: { ...profile, userId },
+      profile: { ...profile, userId: '' },
       filePort: 9013,
       reversePort: 9013,
       folderPort: 0,
       folderReversePort: 0
     })
+  })
+
+  it('treats CORP_ID in a handshake as organization data instead of a user id', () => {
+    const xml = handshakeXml(
+      {
+        name: '对端',
+        group: '',
+        corporation: '示例公司',
+        department: '',
+        sign: '',
+        status: 0,
+        avatarId: 0,
+        avatarMd5: ''
+      },
+      '0123456789abcdef0123456789abcdef'
+    )
+    const parsed = parsePrivate(1000, xml)
+    expect(parsed.kind).toBe('handshake')
+    if (parsed.kind === 'handshake') {
+      expect(parsed.profile.userId).toBe('')
+      expect(parsed.profile.name).toBe('对端')
+      expect(parsed.profile.corporation).toBe('示例公司')
+    }
+  })
+
+  it('builds and parses X_CHANGE_STATUS', () => {
+    expect(changeStatusXml(1)).toBe(
+      '<X_CHANGE_STATUS docver="1"><STATUS>1</STATUS></X_CHANGE_STATUS>'
+    )
+    expect(parsePrivate(1001, changeStatusXml(3))).toEqual({ kind: 'change-status', status: 3 })
+    expect(parsePrivate(1001, changeStatusXml(0))).toEqual({ kind: 'change-status', status: 0 })
   })
 
   it('round-trips the folder ports in the handshake', () => {

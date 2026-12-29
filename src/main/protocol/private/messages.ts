@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import {
   decodeXml,
   encodeChangeInfo,
+  encodeChangeStatus,
   encodeChatMsg,
   encodeChatMsgAck,
   encodeChatReceipt,
@@ -26,6 +27,7 @@ const DOCVER = 1
 
 const CMD = {
   HANDSHAKE: 1000,
+  CHANGE_STATUS: 1001,
   CHANGE_INFO: 1003,
   SEND_MSG: 1004,
   SEND_WRITTING: 1008,
@@ -147,6 +149,7 @@ export type IncomingPrivate =
   | { kind: 'text-unsupported'; msgId: number }
   | { kind: 'read-receipt'; msgId: number; text: string }
   | { kind: 'typing'; type: number }
+  | { kind: 'change-status'; status: number }
   | { kind: 'offline-send-completed'; type: number }
   | { kind: 'offline-delete'; type: number }
   | { kind: 'recall'; msgId: number; targetId: string }
@@ -307,6 +310,10 @@ export function readyXml(userId: string): string {
 // 改头像或资料后广播整份 X_CHANGE_INFO；对端靠 USER_FACE 的 id/md5 来取头像
 export function changeInfoXml(profile: PrivateProfile, userId: string): string {
   return encodeChangeInfo({ Docver: DOCVER, ...userInfo(profile, userId) })
+}
+
+export function changeStatusXml(status: number): string {
+  return encodeChangeStatus({ Docver: DOCVER, Status: status })
 }
 
 export function createPayloadId(): string {
@@ -1183,7 +1190,7 @@ function contentSegmentsFromJson(raw: string): PrivateContentSegment[] {
 }
 
 function remoteProfile(handshake: Handshake): RemoteProfile {
-  return profileFromInfo(handshake.Info, handshake.Info.CorpID)
+  return profileFromInfo(handshake.Info, '')
 }
 
 function profileFromInfo(info: UserInfo, userId: string): RemoteProfile {
@@ -1296,6 +1303,10 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
       return info === null
         ? unrecognized(cmd)
         : { kind: 'change-info', profile: profileFromInfo(info, '') }
+    }
+    case CMD.CHANGE_STATUS: {
+      const info = decodePrivate('X_CHANGE_STATUS', xml)
+      return info === null ? unrecognized(cmd) : { kind: 'change-status', status: info.Status }
     }
     case CMD.SEND_MSG: {
       const msg = decodePrivate('X_SEND_MSG', xml)

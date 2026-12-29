@@ -304,7 +304,6 @@ const downloadedBy = computed(() => {
 
 // 群文件每个成员的下载状态存在消息 meta 的 memberResults 里
 const groupFileMembers = computed<GroupFileMemberResult[]>(() => {
-  if (props.message.kind !== 'file') return []
   try {
     const meta = JSON.parse(props.message.meta) as Record<string, unknown>
     return Array.isArray(meta.memberResults) ? groupFileMemberResults(props.message.meta) : []
@@ -475,14 +474,6 @@ async function cancelFolder(): Promise<void> {
               <p class="missing-hint">文件记录不可用</p>
             </div>
           </div>
-          <ul v-if="groupFileMembers.length > 0" class="group-file-members">
-            <li v-for="member in groupFileMembers" :key="member.key" class="group-file-member">
-              <span class="member-name">{{ member.name }}</span>
-              <span class="member-state" :class="'state-' + member.state">
-                {{ memberStateText(member) }}
-              </span>
-            </li>
-          </ul>
           <p v-if="groupFileMembers.length === 0 && downloadedBy.length > 0" class="downloaded">
             已下载：{{ downloadedBy.join('、') }}
           </p>
@@ -529,6 +520,15 @@ async function cancelFolder(): Promise<void> {
           />
           <span v-if="textBody !== ''" class="text-body">{{ textBody }}</span>
         </div>
+
+        <ul v-if="groupFileMembers.length > 0" class="group-file-members">
+          <li v-for="member in groupFileMembers" :key="member.key" class="group-file-member">
+            <span class="member-name">{{ member.name }}</span>
+            <span class="member-state" :class="'state-' + member.state">
+              {{ memberStateText(member) }}
+            </span>
+          </li>
+        </ul>
 
         <div v-if="showStatus" class="meta" :class="statusClass">
           <component

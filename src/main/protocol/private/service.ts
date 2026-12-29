@@ -1,7 +1,7 @@
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
 import { networkInterfaces } from 'node:os'
 import { decodeBeacon, encodeBeacon } from './beacon'
-import { ENET_CMD_CONNECT, decodeDatagram, parseConnectPayload } from './enet'
+import { COMMAND_MASK, ENET_CMD_CONNECT, decodeDatagram, parseConnectPayload } from './enet'
 import type {
   PrivateCardNode,
   PrivateContentSegment,
@@ -18,7 +18,6 @@ import type {
 import { PrivateSession, type SessionCallbacks, type SessionState } from './session'
 import { isPrivateUserId } from '../../../shared/private-id'
 
-const COMMAND_MASK = 0x7f
 const DEFAULT_ENET_PORT = 9012
 const PUMP_INTERVAL_MS = 200
 const DISCOVERY_BEACON_TYPES = [1, 2]
@@ -115,6 +114,8 @@ export interface PrivateServiceOptions {
     onReady(ip: string, userId: string): void
     // 对端改了资料或头像
     onChangeInfo(ip: string, profile: RemoteProfile): void
+    // 对端通过 X_CHANGE_STATUS 更新在线状态
+    onStatus?(ip: string, status: number): void
     // 已经交给 ENet 的文字重传耗尽，本条消息没有送达
     onSendFailed(ip: string, msgId: number): void
     onState(ip: string, state: SessionState, profile: RemoteProfile | null): void
@@ -761,6 +762,12 @@ export class PrivateService {
     }
   }
 
+  broadcastChangeStatus(status: number): void {
+    for (const session of this.sessions.values()) {
+      session.sendChangeStatus(status)
+    }
+  }
+
   private pump(): void {
     for (const session of Array.from(this.sessions.values())) {
       session.pump()
@@ -919,7 +926,8 @@ export class PrivateService {
       onReceipt: (msgId) => this.options.callbacks.onReceipt(ip, msgId),
       onReadReceipt: (text) => this.options.callbacks.onReadReceipt(ip, text),
       onProfile: (profile, filePort, reversePort, folderPort, folderReversePort) => {
-        this.peerProfiles.set(ip, profile)
+        const merged = { ...profile, userId: this.peerUserIds.get(ip) ?? profile.userId }
+        this.peerProfiles.set(ip, merged)
         if (filePort > 0) {
           this.peerFilePorts.set(ip, filePort)
         }
@@ -934,7 +942,7 @@ export class PrivateService {
         }
         this.options.callbacks.onProfile(
           ip,
-          profile,
+          merged,
           filePort,
           reversePort,
           folderPort,
@@ -993,6 +1001,7 @@ export class PrivateService {
         this.peerProfiles.set(ip, merged)
         this.options.callbacks.onChangeInfo(ip, merged)
       },
+      onStatus: (status) => this.options.callbacks.onStatus?.(ip, status),
       onSendFailed: (msgId) => this.options.callbacks.onSendFailed(ip, msgId),
       onState: (state) => this.handleState(ip, state, session),
       onLog: (message) => this.options.callbacks.onLog(message)

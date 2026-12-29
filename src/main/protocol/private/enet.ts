@@ -10,7 +10,7 @@ export const ENET_FLAG_ACK = 0x80
 export const ENET_MTU = 1400
 export const ENET_MAX_PAYLOAD = 1280
 
-const COMMAND_MASK = 0x7f
+export const COMMAND_MASK = 0x0f
 const PEER_ID_MASK = 0x0fff
 const SESSION_MASK = 0x3
 const SESSION_SHIFT = 12

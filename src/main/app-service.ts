@@ -85,7 +85,8 @@ import {
 import { PrivateService } from './protocol/private/service'
 import type { SessionState } from './protocol/private/session'
 import { fileTimeFromMs } from './protocol/private/messages'
-import { PeerRegistry } from './peers/registry'
+import { matchImageReverse } from './files/image-reverse'
+import { PeerRegistry, normalizePeerStatus } from './peers/registry'
 import { applyPresence } from './peers/presence'
 import { chooseMacKeepPeer } from './peers/dedupe'
 import { lookupMac, lookupMacTable } from './peers/neighbor'
@@ -687,6 +688,7 @@ export class AppService {
           onGroupExit: (ip, groupId) => this.handleGroupMemberExit(ip, groupId),
           onReady: (ip, userId) => this.handlePrivateReady(ip, userId),
           onChangeInfo: (ip, profile) => this.upsertPrivatePeer(ip, profile),
+          onStatus: (ip, status) => this.handlePrivateStatusChange(ip, status),
           onFileOffer: (ip, offer) => this.handlePrivateFileOffer(ip, offer),
           onFileOperate: (ip, cmd, taskId, op) =>
             this.handlePrivateFileOperate(ip, cmd, taskId, op),
@@ -1968,6 +1970,7 @@ export class AppService {
     this.privateReceipts.clear()
     this.privateOutstanding.clear()
     this.privateFileTasks.clear()
+    this.privateImagePushes.clear()
     this.groupFileTransfers.clear()
     this.groupFileProgressAt.clear()
     this.privateIncomingFiles.clear()
@@ -3208,7 +3211,8 @@ export class AppService {
     for (const session of [...this.groupFileTransfers.values()]) {
       if (session.groupId !== groupId) continue
       this.groupFileTransfers.delete(session.fileId)
-      this.groupShares.delete(session.shareId)
+      if (session.shareId !== '') this.groupShares.delete(session.shareId)
+      this.privateImagePushes.delete(session.fileId)
       this.clearGroupFileProgress(session.fileId)
       this.privateFiles?.forget(session.fileId)
     }
@@ -3251,6 +3255,23 @@ export class AppService {
     })
     const isGroup = conversation.kind === 'group'
     const hasImage = parts.some((part) => part.kind === 'image')
+    if (isGroup && hasImage) {
+      const readyImage = parts.some((part) => {
+        if (part.kind !== 'image') return false
+        const staged = this.staged.file(part.stagedId)
+        return staged !== undefined && existsSync(staged.path)
+      })
+      if (readyImage) {
+        this.sendGroupImages(conversation, [], false, '', { parts })
+        return
+      }
+      const text = parts
+        .filter((part) => part.kind === 'text')
+        .map((part) => part.text)
+        .join('')
+      if (text.trim() !== '') this.sendText({ conversationId, text })
+      return
+    }
     if (!isGroup) {
       if (conversation.peerKey === null) throw new Error('联系人不存在')
       const peer = this.repos.peers.get(conversation.peerKey)
@@ -3800,7 +3821,7 @@ export class AppService {
       throw new Error('内网通私有会话未就绪')
     }
     const selfId = privateUserId(this.settings.get())
-    const targets: GroupFileMemberCandidate[] = []
+    const targets: Array<{ userId: string; name: string; ip: string }> = []
     for (const member of this.repos.groups.members(groupId)) {
       if (member.userId === selfId) continue
       const ip = service.peerIpByUserId(member.userId)
@@ -3974,7 +3995,7 @@ export class AppService {
     paths: string[],
     sticker = false,
     text = '',
-    options: { allowEmpty?: boolean } = {}
+    options: { allowEmpty?: boolean; parts?: RichPart[] } = {}
   ): { message: MessageInfo; status: 'sent' | 'failed' } {
     const groupId = conversation.id.startsWith('group:') ? conversation.id.slice(6) : ''
     const service = this.privateService
@@ -3983,11 +4004,13 @@ export class AppService {
       throw new Error('内网通私有会话未就绪')
     }
     const selfId = privateUserId(this.settings.get())
-    const targets: Array<{ ip: string }> = []
+    const targets: Array<{ userId: string; name: string; ip: string }> = []
     for (const member of this.repos.groups.members(groupId)) {
       if (member.userId === selfId) continue
       const ip = service.peerIpByUserId(member.userId)
-      if (ip !== null && service.isReady(ip)) targets.push({ ip })
+      if (ip !== null && service.isReady(ip)) {
+        targets.push({ userId: member.userId, name: member.name, ip })
+      }
     }
     if (targets.length === 0 && options.allowEmpty !== true) {
       throw new Error('群成员都不在线')
@@ -3996,12 +4019,53 @@ export class AppService {
     const messageId = this.nextPrivateMessageId()
     const values: string[] = []
     const tasks: FileTaskInfo[] = []
-    for (const path of paths) {
+    const sessions: Array<{ fileId: number; name: string; size: number }> = []
+    const entries: Array<
+      { kind: 'text'; text: string } | { kind: 'image'; path: string; sticker: boolean }
+    > = []
+    const usedStaged: string[] = []
+    let effectiveSticker = sticker
+    if (options.parts !== undefined) {
+      let allStickers = true
+      for (const part of options.parts) {
+        if (part.kind === 'text') {
+          if (part.text !== '') entries.push({ kind: 'text', text: part.text })
+          continue
+        }
+        const staged = this.staged.file(part.stagedId)
+        if (staged === undefined || !existsSync(staged.path)) continue
+        entries.push({ kind: 'image', path: staged.path, sticker: staged.sticker === true })
+        if (staged.sticker !== true) allStickers = false
+        usedStaged.push(part.stagedId)
+      }
+      effectiveSticker = allStickers
+    } else {
+      if (text !== '') entries.push({ kind: 'text', text })
+      for (const path of paths) entries.push({ kind: 'image', path, sticker })
+    }
+    const nodes: PrivateCardNode[] = []
+    const segments: Array<{ kind: 'text'; text: string } | { kind: 'image'; value: string }> = []
+    const textParts: string[] = []
+    for (const entry of entries) {
+      if (entry.kind === 'text') {
+        nodes.push({ kind: 'text', text: entry.text })
+        segments.push({ kind: 'text', text: entry.text })
+        textParts.push(entry.text)
+        continue
+      }
+      const path = entry.path
       const stats = statSync(path)
       if (!stats.isFile()) continue
       const fileId = this.nextFileId()
       const value = `${fileId}|${fileMd5(path)}`
-      transfer.registerOutgoing({ fileId, path, size: stats.size, window: value })
+      // 群图片会被多个成员分别拉取，源文件必须在每次连接结束后保留
+      transfer.registerOutgoing({
+        fileId,
+        path,
+        size: stats.size,
+        window: value,
+        reusable: true
+      })
       const fileTaskId = `pf${fileId}`
       const now = Date.now()
       tasks.push({
@@ -4022,35 +4086,32 @@ export class AppService {
         updatedAt: now
       })
       values.push(value)
+      nodes.push({ kind: 'image', value })
+      segments.push({ kind: 'image', value })
       const pushes = targets.map((target) => ({
         ip: target.ip,
         taskId: this.nextPrivateTaskId(target.ip)
       }))
       this.privateImagePushes.set(fileId, pushes)
-      this.privateFileTasks.set(fileId, {
-        fileTaskId,
-        direction: 'out',
-        taskId: pushes[0]?.taskId ?? '',
-        ip: pushes[0]?.ip ?? ''
-      })
+      sessions.push({ fileId, name: basename(path), size: stats.size })
     }
     if (values.length === 0) throw new Error('没有可发送的图片')
     const payloadId = createPayloadId()
+    const preview = textParts.join('')
     const message = this.repos.messages.insertOutgoing(
       conversation.id,
-      text === '' ? '[图片]' : text,
+      preview === '' ? '[图片]' : preview,
       messageId,
       'text',
       JSON.stringify({
         source: 'private-image',
         files: tasks.map((task) => task.id),
-        segments: [
-          ...(text === '' ? [] : [{ kind: 'text', text }]),
-          ...values.map((value) => ({ kind: 'image', value }))
-        ],
+        segments,
+        downloadedBy: [],
+        memberResults: initialGroupFileMemberResults(targets, Date.now()),
         groupId,
         nwtPayloadId: payloadId,
-        ...(sticker ? { sticker: true } : {})
+        ...(effectiveSticker ? { sticker: true } : {})
       })
     )
     this.repos.messages.setStatus(message.id, status)
@@ -4061,12 +4122,31 @@ export class AppService {
       this.repos.files.upsert(task)
       this.emit({ type: 'file', file: task })
     }
+    for (const session of sessions) {
+      this.groupFileTransfers.set(session.fileId, {
+        fileId: session.fileId,
+        shareId: '',
+        groupId,
+        messageId: message.id,
+        name: session.name,
+        size: session.size,
+        targets
+      })
+    }
     this.repos.conversations.touch(conversation.id, message.createdAt, 0)
     this.emit({ type: 'message', message: { ...message, status } })
     this.emitConversation(conversation.id)
     for (const target of targets) {
-      service.sendGroupImage(target.ip, groupId, message.id, values, text, payloadId)
+      if (options.parts !== undefined) {
+        service.sendGroupRichCard(target.ip, groupId, message.id, nodes)
+      } else {
+        service.sendGroupImage(target.ip, groupId, message.id, values, text, payloadId)
+      }
     }
+    for (const id of usedStaged) {
+      this.staged.take(conversation.id, id)
+    }
+    if (usedStaged.length > 0) this.emitStaged(conversation.id)
     logStartup(`群图片已发卡片 ${values.length} 张 成员=${targets.length}`)
     return { message: this.repos.messages.getMessage(message.id) ?? message, status }
   }
@@ -4438,6 +4518,7 @@ export class AppService {
     this.lastPrivateProfile = profile
     if (settings.identity.status !== this.lastStatus) {
       this.lastStatus = settings.identity.status
+      this.privateService?.broadcastChangeStatus(settings.identity.status)
       this.emit({ type: 'local-status', status: settings.identity.status })
     }
     // 新消息提醒总开关的改动立即反映到闪烁状态
@@ -5260,6 +5341,13 @@ export class AppService {
     this.handleStatus(peerKey, msgId, status)
   }
 
+  private handlePrivateStatusChange(ip: string, status: number): void {
+    const normalized = normalizePeerStatus(status)
+    debugLog('presence', '收到在线状态变更', { ip, status, normalized })
+    if (normalized === null) return
+    this.registry.setPrivatePeerStatus(ip, status)
+  }
+
   private handlePrivateState(ip: string, state: SessionState, profile: RemoteProfile | null): void {
     debugLog('presence', '会话状态变化', {
       ip,
@@ -5376,7 +5464,7 @@ export class AppService {
     if (userId !== profile.userId && profile.userId !== '') {
       debugLog('presence', '忽略非法私有用户号', {
         ip,
-        value: profile.userId.slice(0, 80)
+        length: profile.userId.length
       })
     }
     const key = this.registry.upsertPrivatePeer({
@@ -6088,21 +6176,16 @@ export class AppService {
       fileTaskId = entry.fileTaskId
       fileId = Number(fileTask.fileId)
     } else {
-      // 图片的 1019 用对端自己的任务号，按“这个对端待推的图片”匹配
-      let matched: number | null = null
-      for (const [candidate, pushes] of this.privateImagePushes) {
-        if (pushes.some((push) => push.ip === ip)) {
-          matched = candidate
-          break
-        }
-      }
+      // 群图片按每个成员独立的任务号匹配；原生客户端也可能用文件号本身请求
+      const matched = matchImageReverse(
+        this.privateImagePushes,
+        ip,
+        taskId,
+        this.privateReverseStarted
+      )
       if (matched === null) return
       fileId = matched
       fileTaskId = `pf${fileId}`
-      const pushes = this.privateImagePushes.get(fileId) ?? []
-      const remaining = pushes.filter((push) => push.ip !== ip)
-      if (remaining.length === 0) this.privateImagePushes.delete(fileId)
-      else this.privateImagePushes.set(fileId, remaining)
     }
     const reverseKey = `${fileId}:${ip}`
     if (this.privateReverseStarted.has(reverseKey)) return
@@ -6116,12 +6199,16 @@ export class AppService {
     }
     this.privateReverseStarted.add(reverseKey)
     logStartup(`私有文件通道改用反向连接 ${ip}:${reversePort}（文件 ${fileId}）`)
-    void this.sendReverseImage(transfer, ip, reversePort, fileId).catch((error: unknown) => {
-      logStartup(
-        'private file reverse send failed: ' +
-          (error instanceof Error ? error.message : String(error))
-      )
-    })
+    void this.sendReverseImage(transfer, ip, reversePort, fileId)
+      .catch((error: unknown) => {
+        logStartup(
+          'private file reverse send failed: ' +
+            (error instanceof Error ? error.message : String(error))
+        )
+      })
+      .finally(() => {
+        this.privateReverseStarted.delete(reverseKey)
+      })
   }
 
   // 对端的反向监听端口偶尔还没就绪，连接被拒绝时重试几次；此时还没写数据，重发是安全的

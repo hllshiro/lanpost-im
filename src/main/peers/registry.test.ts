@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { PeerInfo } from '../../shared/domain'
-import { PeerRegistry } from './registry'
+import { PeerRegistry, normalizePeerStatus } from './registry'
 
 function seedPeer(overrides: Partial<PeerInfo> = {}): PeerInfo {
   return {
@@ -194,5 +194,36 @@ describe('PeerRegistry', () => {
     const peer = registry.upsertPrivatePeer(input({ ip: '10.0.0.7', userId: 'grace' }))
     peer.name = 'changed'
     expect(registry.getPeers()[0].name).toBe('Bob')
+  })
+
+  it('applies native status changes while preserving presence', () => {
+    const events: PeerInfo[][] = []
+    const registry = new PeerRegistry([], { onPeers: (peers) => events.push(peers) })
+    registry.upsertPrivatePeer(input({ ip: '10.0.0.12', userId: 'helen', status: 0 }))
+    expect(normalizePeerStatus(0)).toBe(0)
+    expect(normalizePeerStatus(1)).toBe(1)
+    expect(normalizePeerStatus(2)).toBe(2)
+    expect(normalizePeerStatus(3)).toBe(2)
+    expect(normalizePeerStatus(9)).toBeNull()
+
+    registry.setPrivatePeerStatus('10.0.0.12', 3)
+    expect(registry.getPeers().find((peer) => peer.key === 'helen')).toMatchObject({
+      status: 2,
+      online: true
+    })
+    expect(events.at(-1)?.[0].status).toBe(2)
+
+    registry.setPrivatePeerStatus('10.0.0.12', 1)
+    expect(events.at(-1)?.[0].status).toBe(1)
+    const count = events.length
+    registry.setPrivatePeerStatus('10.0.0.12', 99)
+    registry.setPrivatePeerStatus('10.0.0.99', 1)
+    expect(events).toHaveLength(count)
+  })
+
+  it('maps native leaving status to away on profile upsert', () => {
+    const registry = new PeerRegistry([], { onPeers: () => {} })
+    const peer = registry.upsertPrivatePeer(input({ userId: 'iris', status: 3 }))
+    expect(peer.status).toBe(2)
   })
 })
