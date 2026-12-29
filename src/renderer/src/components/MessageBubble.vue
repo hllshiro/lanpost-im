@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { Check, CheckCheck, CircleAlert, FileText, Folder, LoaderCircle } from '@lucide/vue'
 import type { FileTaskInfo, MessageInfo } from '../../../shared/domain'
+import { groupFileMemberResults, type GroupFileMemberResult } from '../../../shared/group-file'
 import { formatClock, formatSize, statusLabel } from '../utils/format'
 import { errorMessage } from '../utils/errors'
 import { emotionByKey, emotionUrl } from '../utils/emotion'
@@ -307,6 +308,53 @@ const downloadedBy = computed(() => {
   }
 })
 
+// 群文件每个成员的下载状态存在消息 meta 的 memberResults 里
+const groupFileMembers = computed<GroupFileMemberResult[]>(() => {
+  if (props.message.kind !== 'file') return []
+  try {
+    const meta = JSON.parse(props.message.meta) as Record<string, unknown>
+    return Array.isArray(meta.memberResults) ? groupFileMemberResults(props.message.meta) : []
+  } catch {
+    return []
+  }
+})
+
+// 旧消息只有 downloadedBy 名单，没有逐成员结果；合并显示时不能丢掉旧名单
+const legacyDownloadedBy = computed(() => {
+  const names = new Set(
+    groupFileMembers.value.filter((member) => member.state === 'done').map((member) => member.name)
+  )
+  return downloadedBy.value.filter((name) => !names.has(name))
+})
+
+const groupFileSize = computed(() => {
+  if (props.message.kind !== 'file') return 0
+  let meta: Record<string, unknown>
+  try {
+    meta = JSON.parse(props.message.meta) as Record<string, unknown>
+  } catch {
+    return file.value?.size ?? 0
+  }
+  if (typeof meta.size === 'number' && meta.size > 0) return meta.size
+  return file.value?.size ?? 0
+})
+
+function memberStateText(member: GroupFileMemberResult): string {
+  switch (member.state) {
+    case 'pending':
+      return '等待下载'
+    case 'transferring': {
+      const total = groupFileSize.value
+      if (total <= 0) return '下载中'
+      return `下载中 ${Math.min(100, Math.floor((member.received / total) * 100))}%`
+    }
+    case 'done':
+      return '已下载'
+    case 'failed':
+      return member.error === '' ? '下载失败' : `下载失败：${member.error}`
+  }
+}
+
 // 群消息里显示发送者名字，私聊不显示
 const senderLabel = computed(() => {
   if (props.own) return ''
@@ -433,8 +481,22 @@ async function cancelFolder(): Promise<void> {
               <p class="missing-hint">文件记录不可用</p>
             </div>
           </div>
-          <p v-if="downloadedBy.length > 0" class="downloaded">
+          <ul v-if="groupFileMembers.length > 0" class="group-file-members">
+            <li v-for="member in groupFileMembers" :key="member.key" class="group-file-member">
+              <span class="member-name">{{ member.name }}</span>
+              <span class="member-state" :class="'state-' + member.state">
+                {{ memberStateText(member) }}
+              </span>
+            </li>
+          </ul>
+          <p v-if="groupFileMembers.length === 0 && downloadedBy.length > 0" class="downloaded">
             已下载：{{ downloadedBy.join('、') }}
+          </p>
+          <p
+            v-else-if="groupFileMembers.length > 0 && legacyDownloadedBy.length > 0"
+            class="downloaded"
+          >
+            已下载：{{ legacyDownloadedBy.join('、') }}
           </p>
         </div>
 
@@ -807,6 +869,46 @@ async function cancelFolder(): Promise<void> {
   padding-left: 2px;
   font-size: 11px;
   color: var(--text-muted);
+}
+
+.group-file-members {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 220px;
+}
+
+.group-file-member {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-left: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.member-name {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-state {
+  text-align: right;
+  word-break: break-all;
+}
+
+.member-state.state-done {
+  color: var(--text-secondary);
+}
+
+.member-state.state-failed {
+  color: var(--danger);
 }
 
 .missing-name {

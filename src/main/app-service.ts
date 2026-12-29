@@ -83,11 +83,19 @@ import { lookupMac, lookupMacTable } from './peers/neighbor'
 import { reconcileDirectConversations } from './store/peer-conversations'
 import { PrivateFolderTransfer, type OutgoingFolder } from './files/folder-transfer'
 import { scanFolder } from './files/folder-info'
-import { PrivateFileTransfer } from './files/private-transfer'
+import { PrivateFileTransfer, type PrivateTransferConnection } from './files/private-transfer'
 import { StagedStore, type StagedFile, type StagedSource } from './files/staged'
 import { sanitizeFileName, uniqueName } from './files/names'
 import { monotonicProgress } from './files/progress'
 import { receiveFolder } from './files/layout'
+import {
+  applyGroupFileMemberResult,
+  groupFileMemberResults,
+  initialGroupFileMemberResults,
+  resolveGroupFileMember,
+  type GroupFileMemberCandidate,
+  type GroupFileMemberUpdate
+} from '../shared/group-file'
 import { NotificationManager } from './notify/manager'
 import {
   createRepositories,
@@ -299,6 +307,16 @@ interface PrivateIncomingFile {
   started: boolean
 }
 
+interface OutgoingGroupFile {
+  fileId: number
+  shareId: string
+  groupId: string
+  messageId: number
+  name: string
+  size: number
+  targets: GroupFileMemberCandidate[]
+}
+
 export class AppService {
   private readonly repos: Repositories
   private readonly favorites: FavoriteStore
@@ -375,6 +393,9 @@ export class AppService {
     string,
     { fileId: number; size: number; modified: number; folder?: OutgoingFolder }
   >()
+  // 群文件：本机作为发送方时按文件号记住消息与目标成员，发送回调按连接识别成员
+  private readonly groupFileTransfers = new Map<number, OutgoingGroupFile>()
+  private readonly groupFileProgressAt = new Map<string, number>()
   // 群文件夹：本机作为接收方时按 CHANNEL_ID 记住这一路下载
   private readonly groupFolderDownloads = new Map<
     string,
@@ -524,9 +545,12 @@ export class AppService {
         },
         resolveGroupPhoto: (body) => this.findGroupPhoto(body),
         callbacks: {
-          onProgress: (fileId, received) => this.handlePrivateFileProgress(fileId, received),
-          onDone: (fileId, path) => this.handlePrivateFileDone(fileId, path),
-          onError: (fileId, error) => this.handlePrivateFileError(fileId, error)
+          onProgress: (fileId, received, connection) =>
+            this.handlePrivateFileProgress(fileId, received, connection),
+          onDone: (fileId, path, connection) =>
+            this.handlePrivateFileDone(fileId, path, connection),
+          onError: (fileId, error, connection) =>
+            this.handlePrivateFileError(fileId, error, connection)
         },
         onLog: (message) => logStartup('private files: ' + message)
       })
@@ -1458,6 +1482,21 @@ export class AppService {
       logStartup(`群文件请求 ${ip} 的 share ${shareId} 不在本机`)
       return
     }
+    const session = [...this.groupFileTransfers.values()].find((item) => item.shareId === shareId)
+    if (session !== undefined) {
+      const member = resolveGroupFileMember(session.targets, {
+        remoteUserId: this.privateService?.peerUserId(ip) ?? '',
+        remoteIp: ip
+      })
+      this.updateGroupFileMember(session, {
+        key: member.key,
+        userId: member.userId,
+        name: member.name,
+        ip: member.ip,
+        state: 'transferring',
+        at: Date.now()
+      })
+    }
     this.privateService?.sendShareDownloadRsp(
       ip,
       reqId,
@@ -1625,7 +1664,7 @@ export class AppService {
     }
   }
 
-  // 群成员下载完文件后的回执：把下载者名字写到发送方那条文件消息上
+  // 群成员下载完文件后的回执：把下载者名字与结果写到发送方那条文件消息上
   private handleGroupFileRemind(
     ip: string,
     groupId: string,
@@ -1636,24 +1675,41 @@ export class AppService {
     try {
       const base = name.split(/[\\/]/).pop() ?? name
       const conversationId = groupConversationId(groupId)
-      let message: MessageInfo | null = null
-      if (folder) {
+      const senderId = this.privateService?.peerUserId(ip) ?? ''
+      if (!folder) {
         const candidates = this.repos.messages
           .listAll(conversationId)
-          .filter(
-            (item) => item.direction === 'out' && item.kind === 'folder' && item.text === base
-          )
-        message = candidates[candidates.length - 1] ?? null
-      } else {
-        const tasks = this.repos.files
-          .list(conversationId)
-          .filter(
-            (task) => task.direction === 'out' && task.name === base && task.messageId !== null
-          )
-        const task = tasks[tasks.length - 1]
-        if (task === undefined || task.messageId === null) return
-        message = this.repos.messages.getMessage(task.messageId)
+          .filter((item) => item.direction === 'out' && item.kind === 'file' && item.text === base)
+        const message = candidates[candidates.length - 1]
+        if (message === undefined) return
+        const member = resolveGroupFileMember(
+          this.repos.groups.members(groupId).map((item) => ({
+            userId: item.userId,
+            name: item.name,
+            ip: this.privateService?.peerIpByUserId(item.userId) ?? ''
+          })),
+          { remoteUserId: senderId, remoteIp: ip }
+        )
+        const nextMeta = this.applyGroupFileMember(message, {
+          key: member.key,
+          userId: member.userId,
+          name: member.name,
+          ip: member.ip,
+          state: 'done',
+          received: size,
+          at: Date.now()
+        })
+        const session = [...this.groupFileTransfers.values()].find(
+          (item) => item.messageId === message.id
+        )
+        if (session !== undefined) this.settleGroupFileProgress(session, nextMeta)
+        logStartup(`群文件回执 ${base} 下载者=${member.name} 大小=${size}`)
+        return
       }
+      const candidates = this.repos.messages
+        .listAll(conversationId)
+        .filter((item) => item.direction === 'out' && item.kind === 'folder' && item.text === base)
+      const message = candidates[candidates.length - 1] ?? null
       if (message === null) return
       let meta: Record<string, unknown>
       try {
@@ -1661,7 +1717,6 @@ export class AppService {
       } catch {
         meta = {}
       }
-      const senderId = this.privateService?.peerUserId(ip) ?? ''
       const downloader =
         this.repos.groups.members(groupId).find((member) => member.userId === senderId)?.name ?? ip
       const previous = Array.isArray(meta.downloadedBy)
@@ -1676,7 +1731,7 @@ export class AppService {
       })
       this.repos.messages.setMeta(message.id, nextMeta)
       this.emit({ type: 'message', message: { ...message, meta: nextMeta } })
-      logStartup(`群${folder ? '文件夹' : '文件'}回执 ${base} 下载者=${downloader} 大小=${size}`)
+      logStartup(`群文件夹回执 ${base} 下载者=${downloader} 大小=${size}`)
     } catch (error) {
       logStartup(`群文件回执处理失败：${(error as Error).message}`)
     }
@@ -1883,6 +1938,8 @@ export class AppService {
     this.privateReceipts.clear()
     this.privateOutstanding.clear()
     this.privateFileTasks.clear()
+    this.groupFileTransfers.clear()
+    this.groupFileProgressAt.clear()
     this.privateIncomingFiles.clear()
     this.privateFolderOffers.clear()
     this.folderOutgoing.clear()
@@ -3102,6 +3159,13 @@ export class AppService {
     const conversationId = groupConversationId(groupId)
     const group = this.repos.groups.get(groupId)
     logStartup(`私有群${reason} 群号=${groupId} 群=${group?.name ?? ''}`)
+    for (const session of [...this.groupFileTransfers.values()]) {
+      if (session.groupId !== groupId) continue
+      this.groupFileTransfers.delete(session.fileId)
+      this.groupShares.delete(session.shareId)
+      this.clearGroupFileProgress(session.fileId)
+      this.privateFiles?.forget(session.fileId)
+    }
     this.repos.groups.remove(groupId)
     this.repos.conversations.remove(conversationId)
     this.emit({ type: 'conversation-removed', conversationId })
@@ -3690,11 +3754,13 @@ export class AppService {
       throw new Error('内网通私有会话未就绪')
     }
     const selfId = privateUserId(this.settings.get())
-    const targets: string[] = []
+    const targets: GroupFileMemberCandidate[] = []
     for (const member of this.repos.groups.members(groupId)) {
       if (member.userId === selfId) continue
       const ip = service.peerIpByUserId(member.userId)
-      if (ip !== null && service.isReady(ip)) targets.push(ip)
+      if (ip !== null && service.isReady(ip)) {
+        targets.push({ userId: member.userId, name: member.name, ip })
+      }
     }
     if (targets.length === 0) {
       throw new Error('群成员都不在线')
@@ -3706,18 +3772,14 @@ export class AppService {
       const shareId = randomBytes(16).toString('hex')
       const name = basename(path)
       const fileTaskId = `pf${fileId}`
-      transfer.registerOutgoing({ fileId, path, size: stats.size })
-      this.privateFileTasks.set(fileId, {
-        fileTaskId,
-        direction: 'out',
-        taskId: String(fileId),
-        ip: targets[0] ?? ''
-      })
+      // 群文件一个任务会被多个成员同时来取，不能用单连接的 privateFileTasks 记录
+      transfer.registerOutgoing({ fileId, path, size: stats.size, reusable: true })
       this.groupShares.set(shareId, {
         fileId,
         size: stats.size,
         modified: Math.floor(stats.mtimeMs / 1000)
       })
+      const now = Date.now()
       const payloadId = createPayloadId()
       const message = this.repos.messages.insertOutgoing(
         conversation.id,
@@ -3729,7 +3791,10 @@ export class AppService {
           groupId,
           shareId,
           fileTaskId,
-          nwtPayloadId: payloadId
+          nwtPayloadId: payloadId,
+          size: stats.size,
+          downloadedBy: [],
+          memberResults: initialGroupFileMemberResults(targets, now)
         })
       )
       this.fileLinks.set(fileTaskId, { conversationId: conversation.id, messageId: message.id })
@@ -3737,7 +3802,6 @@ export class AppService {
       this.repos.conversations.touch(conversation.id, message.createdAt, 0)
       this.emit({ type: 'message', message: { ...message, status: 'sent' } })
       this.emitConversation(conversation.id)
-      const now = Date.now()
       const task: FileTaskInfo = {
         id: fileTaskId,
         messageId: message.id,
@@ -3749,16 +3813,25 @@ export class AppService {
         fileId: String(fileId),
         packetId: 0,
         path,
-        state: 'offered',
-        received: 0,
+        state: 'done',
+        received: stats.size,
         error: '',
         createdAt: now,
         updatedAt: now
       }
       this.repos.files.upsert(task)
       this.emit({ type: 'file', file: task })
-      for (const ip of targets) {
-        service.sendGroupFile(ip, {
+      this.groupFileTransfers.set(fileId, {
+        fileId,
+        shareId,
+        groupId,
+        messageId: message.id,
+        name,
+        size: stats.size,
+        targets
+      })
+      for (const target of targets) {
+        service.sendGroupFile(target.ip ?? '', {
           groupId,
           msgId: message.id,
           shareId,
@@ -5979,10 +6052,111 @@ export class AppService {
     }
   }
 
+  // 群文件发送：同一文件号的多个连接按对端用户或地址区分成员，状态写进消息 meta
+  private handleGroupFileSendProgress(
+    session: OutgoingGroupFile,
+    received: number,
+    connection: PrivateTransferConnection
+  ): void {
+    const member = resolveGroupFileMember(session.targets, connection)
+    const now = Date.now()
+    const progressKey = `${session.fileId}:${member.key}`
+    if (now - (this.groupFileProgressAt.get(progressKey) ?? 0) < 200) return
+    this.groupFileProgressAt.set(progressKey, now)
+    this.updateGroupFileMember(session, {
+      key: member.key,
+      userId: member.userId,
+      name: member.name,
+      ip: member.ip,
+      state: 'transferring',
+      received,
+      at: now
+    })
+  }
+
+  private handleGroupFileSendDone(
+    session: OutgoingGroupFile,
+    connection: PrivateTransferConnection
+  ): void {
+    const member = resolveGroupFileMember(session.targets, connection)
+    this.groupFileProgressAt.delete(`${session.fileId}:${member.key}`)
+    const nextMeta = this.updateGroupFileMember(session, {
+      key: member.key,
+      userId: member.userId,
+      name: member.name,
+      ip: member.ip,
+      state: 'done',
+      received: session.size,
+      at: Date.now()
+    })
+    logStartup(`群文件发送完成 ${session.name} 成员=${member.name}`)
+    this.settleGroupFileProgress(session, nextMeta)
+  }
+
+  private handleGroupFileSendError(
+    session: OutgoingGroupFile,
+    error: Error,
+    connection: PrivateTransferConnection
+  ): void {
+    const member = resolveGroupFileMember(session.targets, connection)
+    this.groupFileProgressAt.delete(`${session.fileId}:${member.key}`)
+    const nextMeta = this.updateGroupFileMember(session, {
+      key: member.key,
+      userId: member.userId,
+      name: member.name,
+      ip: member.ip,
+      state: 'failed',
+      error: error.message,
+      at: Date.now()
+    })
+    logStartup(`群文件发送失败 ${session.name} 成员=${member.name}：${error.message}`)
+    this.settleGroupFileProgress(session, nextMeta)
+  }
+
+  private updateGroupFileMember(session: OutgoingGroupFile, update: GroupFileMemberUpdate): string {
+    const message = this.repos.messages.getMessage(session.messageId)
+    if (message === null) return ''
+    return this.applyGroupFileMember(message, update)
+  }
+
+  private applyGroupFileMember(message: MessageInfo, update: GroupFileMemberUpdate): string {
+    const next = applyGroupFileMemberResult(message, update)
+    if (next.meta === message.meta && next.status === message.status) return next.meta
+    this.repos.messages.setMeta(message.id, next.meta)
+    if (next.status !== message.status) {
+      this.repos.messages.setStatus(message.id, next.status)
+    }
+    this.emit({ type: 'message', message: { ...message, meta: next.meta, status: next.status } })
+    return next.meta
+  }
+
+  // 所有目标都已有终态后只清理进度节流记录；共享源与 groupShares 同生命周期，留到群移除或停止服务
+  private settleGroupFileProgress(session: OutgoingGroupFile, meta: string): void {
+    const results = groupFileMemberResults(meta)
+    if (results.length === 0) return
+    if (results.some((item) => item.state === 'pending' || item.state === 'transferring')) return
+    this.clearGroupFileProgress(session.fileId)
+  }
+
+  private clearGroupFileProgress(fileId: number): void {
+    const prefix = `${fileId}:`
+    for (const key of [...this.groupFileProgressAt.keys()]) {
+      if (key.startsWith(prefix)) this.groupFileProgressAt.delete(key)
+    }
+  }
+
   // 进度落库与推送界面按 200 毫秒节流：每个 32 KB 都写一次会把吞吐压住
-  private handlePrivateFileProgress(fileId: number, received: number): void {
+  private handlePrivateFileProgress(
+    fileId: number,
+    received: number,
+    connection: PrivateTransferConnection
+  ): void {
     const entry = this.privateFileTasks.get(fileId)
-    if (entry === undefined) return
+    if (entry === undefined) {
+      const groupFile = this.groupFileTransfers.get(fileId)
+      if (groupFile !== undefined) this.handleGroupFileSendProgress(groupFile, received, connection)
+      return
+    }
     const now = Date.now()
     if (now - (this.progressReportedAt.get(fileId) ?? 0) < 200) return
     this.progressReportedAt.set(fileId, now)
@@ -6024,12 +6198,22 @@ export class AppService {
     }
   }
 
-  private handlePrivateFileDone(fileId: number, path: string): void {
+  private handlePrivateFileDone(
+    fileId: number,
+    path: string,
+    connection?: PrivateTransferConnection
+  ): void {
+    const entry = this.privateFileTasks.get(fileId)
+    if (entry === undefined) {
+      const groupFile = connection === undefined ? undefined : this.groupFileTransfers.get(fileId)
+      if (groupFile !== undefined && connection !== undefined) {
+        this.handleGroupFileSendDone(groupFile, connection)
+      }
+      return
+    }
     this.progressReportedAt.delete(fileId)
     this.progressStartedAt.delete(fileId)
     this.remoteProgressAt.delete(fileId)
-    const entry = this.privateFileTasks.get(fileId)
-    if (entry === undefined) return
     logStartup(`私有文件${entry.direction === 'in' ? '接收' : '发送'}完成 ${fileId}（${path}）`)
     const task = this.repos.files.get(entry.fileTaskId)
     if (task === null) return
@@ -6125,9 +6309,17 @@ export class AppService {
     }
   }
 
-  private handlePrivateFileError(fileId: number, error: Error): void {
+  private handlePrivateFileError(
+    fileId: number,
+    error: Error,
+    connection: PrivateTransferConnection
+  ): void {
     const entry = this.privateFileTasks.get(fileId)
-    if (entry === undefined) return
+    if (entry === undefined) {
+      const groupFile = this.groupFileTransfers.get(fileId)
+      if (groupFile !== undefined) this.handleGroupFileSendError(groupFile, error, connection)
+      return
+    }
     logStartup(`私有文件失败 ${fileId}: ${error.message}`)
     errorLog('file', '私有文件传输失败', { fileId, message: error.message })
     this.progressReportedAt.delete(fileId)
