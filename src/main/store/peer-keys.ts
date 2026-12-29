@@ -76,6 +76,11 @@ export function renamePeerKey(db: DatabaseSync, from: string, to: string): void 
     const fromConversation = `direct:${from}`
     const toConversation = `direct:${to}`
     mergeDirectConversation(db, fromConversation, toConversation, to)
+    db.prepare(
+      `INSERT OR IGNORE INTO private_inbound_payloads (sender_id, payload_id, created_at)
+       SELECT ?, payload_id, created_at FROM private_inbound_payloads WHERE sender_id = ?`
+    ).run(to, from)
+    db.prepare('DELETE FROM private_inbound_payloads WHERE sender_id = ?').run(from)
     db.exec('RELEASE rename_peer_key')
   } catch (error) {
     db.exec('ROLLBACK TO rename_peer_key')

@@ -111,6 +111,11 @@ export interface Writting {
   Type: number
 }
 
+export interface OfflineCommand {
+  Docver: number
+  Type: number
+}
+
 export interface ChatMsgAck {
   Docver: number
   MsgID: number
@@ -192,6 +197,8 @@ export interface XmlTypes {
   X_SEND_MSG_ACK: ChatMsgAck
   X_SEND_RECEIPT: ChatReceipt
   X_SEND_WRITTING: Writting
+  X_OFFLINE_SEND_COMPLETED: OfflineCommand
+  X_OFFLINE_DELETE: OfflineCommand
   X_SEND_FILE: SendFile
   X_OPERATE_SEND_FILE: OperateSendFile
   X_OPERATE_RECV_FILE: OperateRecvFile
@@ -390,6 +397,14 @@ const DECODERS: { [K in XmlTag]: (root: XmlNode) => XmlTypes[K] } = {
     Docver: num(root, '@_docver'),
     Type: num(root, 'TYPE')
   }),
+  X_OFFLINE_SEND_COMPLETED: (root) => ({
+    Docver: num(root, '@_docver'),
+    Type: num(root, 'TYPE')
+  }),
+  X_OFFLINE_DELETE: (root) => ({
+    Docver: num(root, '@_docver'),
+    Type: num(root, 'TYPE')
+  }),
   X_SEND_FILE: (root) => ({
     Docver: num(root, '@_docver'),
     TaskID: str(root, 'TASK_ID'),
@@ -546,6 +561,8 @@ const ENCODERS: { [K in XmlTag]: (value: XmlTypes[K]) => XmlNode } = {
   X_SEND_MSG_ACK: (value) => ({ '@_docver': value.Docver, MSG_ID: value.MsgID }),
   X_SEND_RECEIPT: (value) => ({ '@_docver': value.Docver, MSG_ID: value.MsgID }),
   X_SEND_WRITTING: (value) => ({ '@_docver': value.Docver, TYPE: value.Type }),
+  X_OFFLINE_SEND_COMPLETED: (value) => ({ '@_docver': value.Docver, TYPE: value.Type }),
+  X_OFFLINE_DELETE: (value) => ({ '@_docver': value.Docver, TYPE: value.Type }),
   X_SEND_FILE: (value) => ({
     '@_docver': value.Docver,
     TASK_ID: value.TaskID,
@@ -641,6 +658,14 @@ export function encodeChatMsgAck(value: ChatMsgAck): string {
 
 export function encodeWritting(value: Writting): string {
   return encodeXml('X_SEND_WRITTING', value)
+}
+
+export function encodeOfflineSendCompleted(value: OfflineCommand): string {
+  return encodeXml('X_OFFLINE_SEND_COMPLETED', value)
+}
+
+export function encodeOfflineDelete(value: OfflineCommand): string {
+  return encodeXml('X_OFFLINE_DELETE', value)
 }
 
 export function encodeChatReceipt(value: ChatReceipt): string {

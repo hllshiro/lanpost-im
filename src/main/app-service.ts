@@ -131,6 +131,7 @@ import {
   memberKickNotice
 } from './groups/member-notice'
 import { FavoriteStore } from './emotion/favorites'
+import { PrivateIncomingInbox, type PrivateIncomingInput } from './messages/private-inbox'
 import { AvatarStore } from './avatar/store'
 import { findUtf16Md5 } from './avatar/scan'
 import { logStartup } from './startup-log'
@@ -454,6 +455,7 @@ export class AppService {
   private readonly privateReceipts = new Set<number>()
   // 交给私有通道、还在等 1005/1006 的消息，键是私有消息号
   private readonly privateOutstanding = new Map<number, OutstandingPrivateSend>()
+  private readonly privateInbox: PrivateIncomingInbox
   private privateSweep: ReturnType<typeof setInterval> | null = null
   private fileSeq = 0
   private readonly fileLinks = new Map<string, { conversationId: string; messageId: number }>()
@@ -485,6 +487,9 @@ export class AppService {
       onPeerKeyChanged: (from, to) => this.handlePeerKeyChanged(from, to)
     })
     this.notifications = new NotificationManager(settings, () => this.window)
+    this.privateInbox = new PrivateIncomingInbox(db, (input, message) =>
+      this.afterPrivateIncoming(input, message)
+    )
   }
 
   attachWindow(window: BrowserWindow | null): void {
@@ -571,10 +576,16 @@ export class AppService {
         broadcastIntervalMs: settings.network.broadcastInterval * 1000,
         seeds: privateSeeds(settings),
         callbacks: {
-          onText: (ip, msgId, text, images, segments, payloadId) =>
-            this.handlePrivateText(ip, msgId, text, images, segments, payloadId),
+          onText: (ip, msgId, text, images, segments, payloadId, offline) =>
+            this.handlePrivateText(ip, msgId, text, images, segments, payloadId, offline),
           onUnsupported: (ip, msgId) => logStartup(`私有通道收到暂不支持的消息 ${msgId}（${ip}）`),
           onTyping: (ip, type) => this.handlePrivateTyping(ip, type),
+          onOfflineSendCompleted: (ip, type) =>
+            logStartup(`私有离线队列发送完成 ip=${ip} TYPE=${type}，已回复 1023 删除确认`),
+          onOfflineDelete: (ip, type) =>
+            logStartup(
+              `收到私有离线队列删除确认 ip=${ip} TYPE=${type}；当前没有待删除的离线发送队列`
+            ),
           onRecall: (ip, msgId, targetId) => this.handlePrivateRecall(ip, msgId, targetId),
           onAck: (ip, msgId) => {
             this.privateOutstanding.delete(msgId)
@@ -4893,35 +4904,20 @@ export class AppService {
     this.emit({ type: 'peers', peers: this.peerList() })
   }
 
-  private handleIncoming(
-    peerKey: string,
-    peerName: string,
-    text: string,
-    remoteSeq: number,
-    meta = '{}'
-  ): MessageInfo {
-    const conversation = this.repos.conversations.ensureDirect(peerKey, peerName || peerKey)
-    const message = this.repos.messages.insertIncoming(
-      conversation.id,
-      text,
-      remoteSeq,
-      'text',
-      meta
-    )
-    this.repos.conversations.touch(conversation.id, message.createdAt, 1)
+  // 只有 inbox 真正插入成功后才广播消息、增加未读并触发通知
+  private afterPrivateIncoming(input: PrivateIncomingInput, message: MessageInfo): void {
     this.emit({ type: 'message', message })
-    this.emitConversation(conversation.id)
-    const current = this.repos.conversations.get(conversation.id)
+    this.emitConversation(message.conversationId)
+    const current = this.repos.conversations.get(message.conversationId)
     if (current !== null) {
       this.notifications.notify({
         conversationId: current.id,
-        title: peerName || current.title,
-        body: text,
+        title: input.peerName || current.title,
+        body: input.text,
         muted: current.muted,
         unread: this.unreadTotal()
       })
     }
-    return message
   }
 
   private handleStatus(peerKey: string, seq: number, status: 'delivered' | 'read'): void {
@@ -4959,7 +4955,8 @@ export class AppService {
     text: string,
     images: PrivateImageRef[],
     segments: PrivateContentSegment[],
-    payloadId: string
+    payloadId: string,
+    offline: boolean
   ): void {
     debugLog('message', '收到私有消息', {
       ip,
@@ -4967,7 +4964,8 @@ export class AppService {
       textLength: text.length,
       images: images.length,
       segments: segments.length,
-      payloadId
+      payloadId,
+      offline
     })
     const peerKey = this.registry.peerKeyForIp(ip)
     if (peerKey === null) {
@@ -4986,7 +4984,22 @@ export class AppService {
     if (segments.length > 0) metaRecord.segments = segments
     const meta = JSON.stringify(metaRecord)
     const body = text === '' && stickers.length > 0 ? '[表情]' : text
-    const message = this.handleIncoming(peerKey, peer?.alias || peer?.name || ip, body, msgId, meta)
+    const message = this.privateInbox.receive({
+      senderId: peer?.user || peerKey,
+      peerKey,
+      peerName: peer?.alias || peer?.name || ip,
+      text: body,
+      remoteSeq: msgId,
+      payloadId,
+      meta
+    })
+    if (offline) {
+      this.privateService?.ackReceivedText(ip, msgId)
+    }
+    if (message === null) {
+      logStartup(`忽略重复私有消息 payloadId=${payloadId}（${peer?.user || peerKey}）`)
+      return
+    }
     this.emitGateway({
       kind: 'text-in',
       imMessageId: message.id,

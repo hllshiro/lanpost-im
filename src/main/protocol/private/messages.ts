@@ -6,6 +6,8 @@ import {
   encodeChatMsgAck,
   encodeChatReceipt,
   encodeHandshake,
+  encodeOfflineDelete,
+  encodeOfflineSendCompleted,
   encodeOperateRecvFile,
   encodeOperateRecvFolder,
   encodeOperateSendFile,
@@ -37,6 +39,8 @@ const CMD = {
   QUIT: 1017,
   READY: 1018,
   REVERSE_FILE_REQ: 1019,
+  OFFLINE_SEND_COMPLETED: 1022,
+  OFFLINE_DELETE: 1023,
   SEND_FOLDER: 1013,
   OPERATE_SEND_FOLDER: 1014,
   OPERATE_RECV_FOLDER: 1015,
@@ -134,9 +138,13 @@ export type IncomingPrivate =
       segments: PrivateContentSegment[]
       // 载荷里的 32 位消息号，撤回时用它指向原消息
       payloadId: string
+      // 对端离线队列补发；在线消息保持不携带该字段
+      offline?: boolean
     }
   | { kind: 'text-unsupported'; msgId: number }
   | { kind: 'typing'; type: number }
+  | { kind: 'offline-send-completed'; type: number }
+  | { kind: 'offline-delete'; type: number }
   | { kind: 'recall'; msgId: number; targetId: string }
   | { kind: 'ack'; msgId: number }
   | { kind: 'receipt'; msgId: number }
@@ -421,6 +429,14 @@ function recallJsonBody(targetId: string, originalJson = ''): string {
 
 export function sendMsgAckXml(msgId: number): string {
   return encodeChatMsgAck({ Docver: DOCVER, MsgID: msgId })
+}
+
+export function offlineSendCompletedXml(type: number): string {
+  return encodeOfflineSendCompleted({ Docver: DOCVER, Type: type })
+}
+
+export function offlineDeleteXml(type: number): string {
+  return encodeOfflineDelete({ Docver: DOCVER, Type: type })
 }
 
 // 取图请求：dt 里放 retrieve 节点，字段与收到的 img 节点一致
@@ -1247,7 +1263,8 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
             : (text ?? (stickersOnly ? '' : '[图片]')),
         images,
         segments,
-        payloadId: payloadIdFromJson(msg.Msg)
+        payloadId: payloadIdFromJson(msg.Msg),
+        ...(msg.Offline !== 0 ? { offline: true } : {})
       }
     }
     case CMD.SEND_WRITTING: {
@@ -1261,6 +1278,16 @@ export function parsePrivate(cmd: number, xml: string): IncomingPrivate {
     case CMD.SEND_RECEIPT: {
       const receipt = decodePrivate('X_SEND_RECEIPT', xml)
       return receipt === null ? unrecognized(cmd) : { kind: 'receipt', msgId: receipt.MsgID }
+    }
+    case CMD.OFFLINE_SEND_COMPLETED: {
+      const value = decodePrivate('X_OFFLINE_SEND_COMPLETED', xml)
+      return value === null
+        ? unrecognized(cmd)
+        : { kind: 'offline-send-completed', type: value.Type }
+    }
+    case CMD.OFFLINE_DELETE: {
+      const value = decodePrivate('X_OFFLINE_DELETE', xml)
+      return value === null ? unrecognized(cmd) : { kind: 'offline-delete', type: value.Type }
     }
     case CMD.SEND_FILE: {
       const offer = decodePrivate('X_SEND_FILE', xml)

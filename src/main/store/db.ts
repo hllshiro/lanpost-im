@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { SCHEMA_SQL, SCHEMA_VERSION } from './schema'
 import { ensureNwtMessageColumn, ensurePeerMacColumn, migratePeerKeys } from './peer-keys'
+import { backfillPrivateInboundPayloads } from './private-inbound'
 
 export interface OpenDatabaseOptions {
   busyTimeout?: number
@@ -57,6 +58,9 @@ export function migrate(db: DatabaseSync): void {
     ensurePeerMacColumn(db)
     if (before < 5) {
       migratePeerKeys(db)
+    }
+    if (before < 8) {
+      backfillPrivateInboundPayloads(db)
     }
     repairFileMessageStatuses(db)
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)

@@ -12,6 +12,8 @@ import {
   heartbeatXml,
   helloFrame,
   messageTextJson,
+  offlineDeleteXml,
+  offlineSendCompletedXml,
   operateRecvFileXml,
   operateRecvFolderXml,
   operateSendFileXml,
@@ -35,6 +37,26 @@ import type { PrivateProfile } from './messages'
 import { decodeBeacon } from './beacon'
 
 describe('private messages', () => {
+  it('builds and parses the offline send completion command exactly', () => {
+    expect(offlineSendCompletedXml(0)).toBe(
+      '<X_OFFLINE_SEND_COMPLETED docver="1"><TYPE>0</TYPE></X_OFFLINE_SEND_COMPLETED>'
+    )
+    expect(parsePrivate(1022, offlineSendCompletedXml(0))).toEqual({
+      kind: 'offline-send-completed',
+      type: 0
+    })
+  })
+
+  it('builds and parses the offline delete command exactly', () => {
+    expect(offlineDeleteXml(0)).toBe(
+      '<X_OFFLINE_DELETE docver="1"><TYPE>0</TYPE></X_OFFLINE_DELETE>'
+    )
+    expect(parsePrivate(1023, offlineDeleteXml(0))).toEqual({
+      kind: 'offline-delete',
+      type: 0
+    })
+  })
+
   it('builds and parses X_SEND_WRITTING', () => {
     const xml = sendWrittingXml()
     expect(xml).toContain('<X_SEND_WRITTING docver="1">')

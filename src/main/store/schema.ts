@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 7
+export const SCHEMA_VERSION = 8
 
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS conversations (
@@ -31,6 +31,14 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(created_at);
+
+-- 私有消息按真实发送者与线缆载荷编号持久去重，保留收据跨历史删除与重启
+CREATE TABLE IF NOT EXISTS private_inbound_payloads (
+  sender_id TEXT NOT NULL,
+  payload_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (sender_id, payload_id)
+);
 
 CREATE TABLE IF NOT EXISTS qgroups (
   id TEXT PRIMARY KEY,

@@ -24,6 +24,7 @@ import {
   handshakeXml,
   heartbeatXml,
   helloFrame,
+  offlineDeleteXml,
   operateRecvFileXml,
   operateRecvFolderXml,
   operateSendFileXml,
@@ -92,6 +93,7 @@ const CMD_QUIT = 1017
 const CMD_READY = 1018
 const CMD_REVERSE_FILE_REQ = 1019
 const CMD_REVERSE_FOLDER_REQ = 1020
+const CMD_OFFLINE_DELETE = 1023
 const CMD_QGROUP_SEND_MSG = 3011
 const CMD_QGROUP_PUSH_INFO = 3002
 const CMD_QGROUP_PUSH_USER = 3003
@@ -133,10 +135,13 @@ export interface SessionCallbacks {
     text: string,
     images: PrivateImageRef[],
     segments: PrivateContentSegment[],
-    payloadId: string
+    payloadId: string,
+    offline: boolean
   ): void
   onUnsupported(msgId: number): void
   onTyping(type: number): void
+  onOfflineSendCompleted?(type: number): void
+  onOfflineDelete?(type: number): void
   onRecall(msgId: number, targetId: string): void
   onAck(msgId: number): void
   onReceipt(msgId: number): void
@@ -391,6 +396,22 @@ export class PrivateSession {
     for (const seq of seqs) {
       this.messageSeqs.set(seq, msgId)
     }
+    return true
+  }
+
+  // 离线文字在接收方完成持久化去重后再回 1005，在线文字仍由入站分发立即确认
+  ackText(msgId: number): void {
+    if (this.currentState !== 'ready') {
+      this.callbacks.onLog(`私有会话 ${this.remoteLabel} 未就绪，无法确认消息 ${msgId}`)
+      return
+    }
+    this.sendFrame(CMD_SEND_MSG_ACK, sendMsgAckXml(msgId))
+  }
+
+  // 一轮离线队列发完后回 1023，发送方据此删除本地待确认记录
+  sendOfflineDelete(type = 0): boolean {
+    if (this.currentState !== 'ready') return false
+    this.sendFrame(CMD_OFFLINE_DELETE, offlineDeleteXml(type))
     return true
   }
 
@@ -869,13 +890,16 @@ export class PrivateSession {
     const incoming = parsePrivate(cmd, xml)
     switch (incoming.kind) {
       case 'text':
-        this.sendFrame(CMD_SEND_MSG_ACK, sendMsgAckXml(incoming.msgId))
+        if (incoming.offline !== true) {
+          this.sendFrame(CMD_SEND_MSG_ACK, sendMsgAckXml(incoming.msgId))
+        }
         this.callbacks.onText(
           incoming.msgId,
           incoming.text,
           incoming.images,
           incoming.segments,
-          incoming.payloadId
+          incoming.payloadId,
+          incoming.offline === true
         )
         return
       case 'text-unsupported':
@@ -884,6 +908,13 @@ export class PrivateSession {
         return
       case 'typing':
         this.callbacks.onTyping(incoming.type)
+        return
+      case 'offline-send-completed':
+        this.sendOfflineDelete(incoming.type)
+        this.callbacks.onOfflineSendCompleted?.(incoming.type)
+        return
+      case 'offline-delete':
+        this.callbacks.onOfflineDelete?.(incoming.type)
         return
       case 'recall':
         this.sendFrame(CMD_SEND_MSG_ACK, sendMsgAckXml(incoming.msgId))

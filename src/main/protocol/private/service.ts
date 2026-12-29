@@ -49,11 +49,16 @@ export interface PrivateServiceOptions {
       text: string,
       images: PrivateImageRef[],
       segments: PrivateContentSegment[],
-      payloadId: string
+      payloadId: string,
+      offline: boolean
     ): void
     onUnsupported(ip: string, msgId: number): void
     // 正在输入：type=0 表示开始输入，对端负责超时收起
     onTyping(ip: string, type: number): void
+    // 对端一轮离线队列发送完成，已回 1023 删除确认
+    onOfflineSendCompleted?(ip: string, type: number): void
+    // 对端确认删除我方离线队列记录；当前没有离线发送队列时也明确回调
+    onOfflineDelete?(ip: string, type: number): void
     // 对端撤回消息，targetId 是被撤回消息的载荷编号
     onRecall(ip: string, msgId: number, targetId: string): void
     onAck(ip: string, msgId: number): void
@@ -459,6 +464,13 @@ export class PrivateService {
     const session = this.ensureSession(ip)
     if (session === null) return false
     return session.sendText(msgId, text, payloadId)
+  }
+
+  ackReceivedText(ip: string, msgId: number): boolean {
+    const session = this.sessions.get(ip)
+    if (session === undefined || session.state !== 'ready') return false
+    session.ackText(msgId)
+    return true
   }
 
   // 会话缺失、已关闭或长时间没就绪时补一次客户端发起，避免对端重启后通道一直空着
@@ -869,10 +881,12 @@ export class PrivateService {
     }
     let session: PrivateSession
     const callbacks: SessionCallbacks = {
-      onText: (msgId, text, images, segments, payloadId) =>
-        this.options.callbacks.onText(ip, msgId, text, images, segments, payloadId),
+      onText: (msgId, text, images, segments, payloadId, offline) =>
+        this.options.callbacks.onText(ip, msgId, text, images, segments, payloadId, offline),
       onUnsupported: (msgId) => this.options.callbacks.onUnsupported(ip, msgId),
       onTyping: (type) => this.options.callbacks.onTyping(ip, type),
+      onOfflineSendCompleted: (type) => this.options.callbacks.onOfflineSendCompleted?.(ip, type),
+      onOfflineDelete: (type) => this.options.callbacks.onOfflineDelete?.(ip, type),
       onRecall: (msgId, targetId) => this.options.callbacks.onRecall(ip, msgId, targetId),
       onAck: (msgId) => this.options.callbacks.onAck(ip, msgId),
       onReceipt: (msgId) => this.options.callbacks.onReceipt(ip, msgId),
