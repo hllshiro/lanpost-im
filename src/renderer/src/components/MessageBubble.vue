@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { Check, CheckCheck, CircleAlert, FileText, Folder, LoaderCircle } from '@lucide/vue'
 import type { FileTaskInfo, MessageInfo } from '../../../shared/domain'
 import { groupFileMemberResults, type GroupFileMemberResult } from '../../../shared/group-file'
-import { formatClock, formatSize, statusLabel } from '../utils/format'
+import { formatClock, formatSize, outgoingStatusDisplay } from '../utils/format'
 import { errorMessage } from '../utils/errors'
 import { emotionByKey, emotionUrl } from '../utils/emotion'
 import { useAppStore } from '../stores/app'
@@ -47,8 +47,25 @@ const recallable = computed(() => {
 
 const isGroupMessage = computed(() => props.message.conversationId.startsWith('group:'))
 
+function receiptRequested(message: MessageInfo): boolean {
+  try {
+    const meta = JSON.parse(message.meta) as Record<string, unknown>
+    return meta.readReceiptRequested !== false
+  } catch {
+    return true
+  }
+}
+
+const statusDisplay = computed(() =>
+  outgoingStatusDisplay(props.message.status, {
+    group: isGroupMessage.value,
+    requestReadReceipts: store.requestReadReceipts,
+    receiptRequested: receiptRequested(props.message)
+  })
+)
+
 const statusIcon = computed(() => {
-  switch (props.message.status) {
+  switch (statusDisplay.value.status) {
     case 'waiting':
     case 'sending':
       return LoaderCircle
@@ -65,40 +82,17 @@ const statusIcon = computed(() => {
 })
 
 const statusClass = computed(() => {
-  if (props.message.status === 'failed') return 'failed'
-  if (props.message.status === 'read') return 'read'
+  if (statusDisplay.value.status === 'failed') return 'failed'
+  if (statusDisplay.value.status === 'read') return 'read'
   return ''
 })
 
-// 群消息没有已读回执，状态保持原样；私聊只显示“需要用户知道”的状态
+// 群消息状态保持原样；私聊按已读回执开关只显示送达状态或未读/已读状态
 const showStatus = computed(() => {
   if (!props.own) return false
-  if (isGroupMessage.value) return true
-  switch (props.message.status) {
-    case 'failed':
-    case 'delivered':
-    case 'sending':
-    case 'queued':
-      return true
-    default:
-      return false
-  }
+  return statusDisplay.value.visible
 })
-const statusText = computed(() => {
-  if (isGroupMessage.value) return statusLabel(props.message.status)
-  switch (props.message.status) {
-    case 'delivered':
-      return '未读'
-    case 'failed':
-      return '发送失败'
-    case 'sending':
-      return '发送中'
-    case 'queued':
-      return '等待对方上线'
-    default:
-      return statusLabel(props.message.status)
-  }
-})
+const statusText = computed(() => statusDisplay.value.label)
 
 const emit = defineEmits<{
   preview: [file: FileTaskInfo]

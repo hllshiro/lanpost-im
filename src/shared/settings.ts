@@ -62,6 +62,10 @@ const notifySchema = z.object({
   popup: popupSchema
 })
 
+const messagesSchema = z.object({
+  requestReadReceipts: z.boolean().default(false)
+})
+
 const filesSchema = z.object({
   receiveDir: z.string().default(''),
   receiveLayout: z.enum(['flat', 'nickname']).default('flat'),
@@ -101,6 +105,7 @@ export const settingsSchema = z.object({
   identity: identitySchema.prefault({}),
   network: networkSchema.prefault({}),
   notify: notifySchema.prefault({}),
+  messages: messagesSchema.prefault({}),
   files: filesSchema.prefault({}),
   appearance: appearanceSchema.prefault({}),
   general: generalSchema.prefault({}),

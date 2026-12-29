@@ -2202,6 +2202,7 @@ export class AppService {
       throw new Error('内网通私有会话未就绪')
     }
     const payloadId = createPayloadId()
+    const requestReadReceipts = this.settings.get().messages.requestReadReceipts
     // 只有对端在线且会话就绪才立即发出；其余情况先排队，收到 X_READY 再补发
     const ready = peer.online && privateService.isReady(peer.ip)
     const msgId = ready ? this.allocatePrivateSeq() : 0
@@ -2210,7 +2211,7 @@ export class AppService {
       request.text,
       msgId,
       undefined,
-      JSON.stringify({ nwtPayloadId: payloadId })
+      JSON.stringify({ nwtPayloadId: payloadId, readReceiptRequested: requestReadReceipts })
     )
     debugLog('message', '发送文字', {
       conversationId: conversation.id,
@@ -2218,9 +2219,13 @@ export class AppService {
       ip: peer.ip,
       msgId,
       textLength: request.text.length,
-      ready
+      ready,
+      requestReadReceipts
     })
-    if (ready && privateService.sendText(peer.ip, msgId, request.text, payloadId)) {
+    if (
+      ready &&
+      privateService.sendText(peer.ip, msgId, request.text, payloadId, requestReadReceipts)
+    ) {
       this.repos.messages.setStatus(message.id, 'sending')
       this.trackPrivateSend(peer.ip, conversation.id, msgId)
     } else {
@@ -5710,7 +5715,17 @@ export class AppService {
       }
       const msgId = this.allocatePrivateSeq()
       const payloadId = payloadIdOf(message.meta)
-      if (!service.sendText(ip, msgId, message.text, payloadId === '' ? undefined : payloadId)) {
+      const requestReceipt =
+        this.settings.get().messages.requestReadReceipts && meta.readReceiptRequested !== false
+      if (
+        !service.sendText(
+          ip,
+          msgId,
+          message.text,
+          payloadId === '' ? undefined : payloadId,
+          requestReceipt
+        )
+      ) {
         break
       }
       this.repos.messages.setRemoteSeq(message.id, msgId)

@@ -203,6 +203,7 @@ describe('private session', () => {
     flush()
     expect(bEvents).toContain('text:1:hi')
     expect(aEvents).toContain('ack:1')
+    expect(bEvents.some((event) => event.startsWith('receipt-request:'))).toBe(false)
   })
 
   it('fires the receipt callback when the peer reads a sent text', () => {
@@ -212,7 +213,7 @@ describe('private session', () => {
     flushAll(pair)
     expect(pair.a.state).toBe('ready')
     expect(pair.b.state).toBe('ready')
-    expect(pair.a.sendText(21, '查看后回执')).toBe(true)
+    expect(pair.a.sendText(21, '查看后回执', undefined, true)).toBe(true)
     flushAll(pair)
     expect(pair.bEvents).toContain('text:21:查看后回执')
     expect(pair.bEvents).toContain('receipt-request:21:modern')
@@ -226,7 +227,7 @@ describe('private session', () => {
     const pair = connectPair(() => 0)
     pair.a.start()
     flushAll(pair)
-    expect(pair.a.sendText(41, '现代回执')).toBe(true)
+    expect(pair.a.sendText(41, '现代回执', undefined, true)).toBe(true)
     flushAll(pair)
     expect(pair.bEvents).toContain('text:41:现代回执')
     expect(pair.bEvents).toContain('receipt-request:41:modern')

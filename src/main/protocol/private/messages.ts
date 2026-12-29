@@ -368,12 +368,17 @@ function escapeMsgBody(xml: string): string {
 }
 
 // 内网通新协议把“请求已读回执”放在载荷 type=1，外层 RECEIPT 保持 0
-export function sendMsgXml(msgId: number, text: string, payloadId?: string): string {
+export function sendMsgXml(
+  msgId: number,
+  text: string,
+  payloadId?: string,
+  requestReceipt = false
+): string {
   const xml = encodeChatMsg({
     Docver: DOCVER,
     MsgID: msgId,
     Receipt: 0,
-    Msg: textJsonBody(text, payloadId, '1'),
+    Msg: textJsonBody(text, payloadId, requestReceipt ? '1' : '0'),
     MsgTime: 0,
     Offline: 0,
     HideRecord: 0

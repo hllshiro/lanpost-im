@@ -394,9 +394,11 @@ export class PrivateSession {
     return true
   }
 
-  sendText(msgId: number, text: string, payloadId?: string): boolean {
+  sendText(msgId: number, text: string, payloadId?: string, requestReceipt = false): boolean {
     if (this.currentState !== 'ready' || this.reliable === null) return false
-    const seqs = this.reliable.send(encodeFrame(CMD_SEND_MSG, sendMsgXml(msgId, text, payloadId)))
+    const seqs = this.reliable.send(
+      encodeFrame(CMD_SEND_MSG, sendMsgXml(msgId, text, payloadId, requestReceipt))
+    )
     for (const seq of seqs) {
       this.messageSeqs.set(seq, msgId)
     }

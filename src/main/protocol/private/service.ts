@@ -463,10 +463,16 @@ export class PrivateService {
       : false
   }
 
-  sendText(ip: string, msgId: number, text: string, payloadId?: string): boolean {
+  sendText(
+    ip: string,
+    msgId: number,
+    text: string,
+    payloadId?: string,
+    requestReceipt = false
+  ): boolean {
     const session = this.ensureSession(ip)
     if (session === null) return false
-    return session.sendText(msgId, text, payloadId)
+    return session.sendText(msgId, text, payloadId, requestReceipt)
   }
 
   ackReceivedText(ip: string, msgId: number): boolean {

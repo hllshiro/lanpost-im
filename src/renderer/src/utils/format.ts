@@ -107,3 +107,41 @@ export function statusLabel(status: string): string {
       return status
   }
 }
+
+export interface OutgoingStatusDisplay {
+  visible: boolean
+  status: string
+  label: string
+  showsReceipt: boolean
+}
+
+// 私聊已读状态受发送方开关和单条消息回执标记控制；群聊和进度状态保持原有显示
+export function outgoingStatusDisplay(
+  status: string,
+  options: { group: boolean; requestReadReceipts: boolean; receiptRequested: boolean }
+): OutgoingStatusDisplay {
+  if (options.group) {
+    return { visible: true, status, label: statusLabel(status), showsReceipt: false }
+  }
+  switch (status) {
+    case 'failed':
+      return { visible: true, status, label: '发送失败', showsReceipt: false }
+    case 'sending':
+      return { visible: true, status, label: '发送中', showsReceipt: false }
+    case 'queued':
+      return { visible: true, status, label: '等待对方上线', showsReceipt: false }
+    case 'delivered':
+    case 'read':
+      if (options.requestReadReceipts && options.receiptRequested) {
+        return {
+          visible: true,
+          status,
+          label: status === 'read' ? '已读' : '未读',
+          showsReceipt: true
+        }
+      }
+      return { visible: true, status: 'delivered', label: '已送达', showsReceipt: false }
+    default:
+      return { visible: false, status, label: statusLabel(status), showsReceipt: false }
+  }
+}

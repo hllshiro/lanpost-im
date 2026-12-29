@@ -132,8 +132,26 @@ describe('private messages', () => {
     expect(xml).toContain('对方请求撤回一条消息')
   })
 
-  it('builds X_SEND_MSG with the modern type 1 receipt request', () => {
+  it('builds X_SEND_MSG without a receipt request by default', () => {
     const xml = sendMsgXml(7, '你好')
+    expect(xml).toContain('<MSG_ID>7</MSG_ID>')
+    expect(xml).toContain('<RECEIPT>0</RECEIPT>')
+    expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;0&quot;')
+    expect(xml).toContain('&quot;app&quot;&nbsp;:&nbsp;&quot;shiyeline&quot;')
+    expect(xml).toContain('&quot;v&quot;&nbsp;:&nbsp;&quot;你好&quot;')
+    expect(xml).toContain('<MSG_TIME>0</MSG_TIME><OFFLINE>0</OFFLINE><HIDE_RECORD>0</HIDE_RECORD>')
+    expect(parsePrivate(1004, xml)).toEqual({
+      kind: 'text',
+      msgId: 7,
+      text: '你好',
+      images: [],
+      segments: [{ kind: 'text', text: '你好' }],
+      payloadId: expect.any(String)
+    })
+  })
+
+  it('builds X_SEND_MSG with the modern type 1 receipt request when enabled', () => {
+    const xml = sendMsgXml(7, '你好', undefined, true)
     expect(xml).toContain('<MSG_ID>7</MSG_ID>')
     expect(xml).toContain('<RECEIPT>0</RECEIPT>')
     expect(xml).toContain('&quot;type&quot;&nbsp;:&nbsp;&quot;1&quot;')
@@ -152,7 +170,7 @@ describe('private messages', () => {
   })
 
   it('parses legacy RECEIPT=1 requests separately from modern payload type 1', () => {
-    const xml = sendMsgXml(11, '查看后请回执')
+    const xml = sendMsgXml(11, '查看后请回执', undefined, true)
     expect(xml).toMatch(
       /<MSG_ID>11<\/MSG_ID><RECEIPT>0<\/RECEIPT><MSG>[\s\S]*<\/MSG><MSG_TIME>0<\/MSG_TIME><OFFLINE>0<\/OFFLINE><HIDE_RECORD>0<\/HIDE_RECORD>/
     )
@@ -378,7 +396,7 @@ describe('private messages round-trip', () => {
 
   it('keeps spaces and XML characters from the message text', () => {
     const text = 'a b<c>'
-    const xml = sendMsgXml(11, text)
+    const xml = sendMsgXml(11, text, undefined, true)
     expect(xml).toContain('&quot;a&nbsp;b&lt;c&gt;&quot;')
     expect(parsePrivate(1004, xml)).toEqual({
       kind: 'text',
@@ -393,7 +411,7 @@ describe('private messages round-trip', () => {
 
   it('keeps quotes in the message text', () => {
     const text = 'say "hi"'
-    const xml = sendMsgXml(13, text)
+    const xml = sendMsgXml(13, text, undefined, true)
     expect(parsePrivate(1004, xml)).toEqual({
       kind: 'text',
       msgId: 13,

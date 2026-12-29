@@ -10,6 +10,24 @@ describe('file settings', () => {
   })
 })
 
+describe('message settings', () => {
+  it('does not request read receipts by default', () => {
+    expect(defaultSettings.messages.requestReadReceipts).toBe(false)
+    expect(settingsSchema.parse({}).messages.requestReadReceipts).toBe(false)
+    expect(settingsSchema.parse({ messages: {} }).messages.requestReadReceipts).toBe(false)
+  })
+
+  it('keeps an explicit read receipt preference', () => {
+    expect(
+      settingsSchema.parse({ messages: { requestReadReceipts: true } }).messages.requestReadReceipts
+    ).toBe(true)
+    expect(
+      settingsSchema.parse({ messages: { requestReadReceipts: false } }).messages
+        .requestReadReceipts
+    ).toBe(false)
+  })
+})
+
 describe('shortcut settings', () => {
   it('enables global shortcuts by default', () => {
     expect(defaultSettings.shortcuts.enabled).toBe(true)

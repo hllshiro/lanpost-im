@@ -1012,6 +1012,21 @@ onBeforeUnmount(() => {
           <h2>新消息提醒</h2>
           <div class="row">
             <div class="row-text">
+              <span class="label">已读回执</span>
+              <p class="hint">
+                关闭时发送方仅显示已送达；开启后请求对方已读回执并显示未读或已读状态。Lanpost
+                作为接收端时自动回复已读状态。
+              </p>
+            </div>
+            <div class="control control-auto">
+              <ToggleSwitch
+                v-model="settings.messages.requestReadReceipts"
+                @update:model-value="saveField('messages', { requestReadReceipts: $event })"
+              />
+            </div>
+          </div>
+          <div class="row">
+            <div class="row-text">
               <span class="label">新消息提醒</span>
               <p class="hint">关闭后全部提醒效果都不生效</p>
             </div>

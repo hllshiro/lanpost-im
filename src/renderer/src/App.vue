@@ -61,6 +61,7 @@ const currentUnreadAfterId = computed(() => {
 
 function handleSettingsSaved(next: Settings): void {
   appearance.value = next.appearance
+  store.setRequestReadReceipts(next.messages.requestReadReceipts)
 }
 
 function handleDraft(value: string): void {
@@ -226,6 +227,7 @@ onMounted(async () => {
   try {
     const settings = await window.api.settings.get()
     appearance.value = settings.appearance
+    store.setRequestReadReceipts(settings.messages.requestReadReceipts)
   } catch (reason) {
     store.reportError(reason)
   }

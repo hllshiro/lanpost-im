@@ -44,6 +44,7 @@ export const useAppStore = defineStore('app', () => {
   const refreshing = ref(false)
   const sending = ref(false)
   const error = ref('')
+  const requestReadReceipts = ref(false)
 
   const draftTimers = new Map<string, number>()
   const typingTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -410,6 +411,10 @@ export const useAppStore = defineStore('app', () => {
     }
   }
 
+  function setRequestReadReceipts(value: boolean): void {
+    requestReadReceipts.value = value
+  }
+
   async function loadFavorites(): Promise<void> {
     try {
       favorites.value = await window.api.emotions.list()
@@ -769,6 +774,7 @@ export const useAppStore = defineStore('app', () => {
     refreshing,
     sending,
     error,
+    requestReadReceipts,
     unreadTotal,
     sortedConversations,
     currentConversation,
@@ -782,6 +788,7 @@ export const useAppStore = defineStore('app', () => {
     loadSnapshot,
     refreshPeers,
     setStatus,
+    setRequestReadReceipts,
     selectConversation,
     loadMessages,
     loadOlderMessages,
